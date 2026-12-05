@@ -18,7 +18,7 @@ l'hôpital et des contacts extérieurs, partagé et mis à jour par les utilisat
   Exemple : un service « Court séjour » avec le mot-clé « gériatrie » sort pour la recherche « geriatrie ».
 - **Appel** : chaque établissement a son réglage « Autoriser l'appel depuis le téléphone », son standard
   et un **préfixe SDA** optionnel (préfixe + numéro court = numéro complet composé depuis un portable).
-  Sans règle, le numéro court est affiché en grand et copiable.
+  Hôpital principal : préfixe 048316 (04 83 16 + numéro court à 4 chiffres). Les numéros à 2 chiffres (11, 13, 16) restent internes.
 - Les fiches marquées **« à vérifier »** sont des lectures incertaines ou des numéros raturés sur les affiches source.
 - **Demandes de mise à jour** : depuis une fiche, envoi d'un message aux éditeurs (liste dans Réglages).
 - Import / export **CSV** (`type;etablissement;section;service;role;numeros;index;commentaire`).

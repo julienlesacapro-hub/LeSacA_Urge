@@ -102,7 +102,9 @@
     let n = 0;
     for (const [map, src] of [['etabs', data.etabs], ['contacts', data.contacts]]) {
       for (const id of Object.keys(src || {})) {
-        if (S[map][id] || S.tomb[id]) continue;
+        // La fiche integree ne remplace qu'une version locale plus ancienne (jamais une modification plus recente)
+        const loc = S[map][id];
+        if ((S.tomb[id] || 0) >= (src[id].t || 0) || (loc && (loc.t || 0) >= (src[id].t || 0))) continue;
         S[map][id] = src[id]; n++;
       }
     }
