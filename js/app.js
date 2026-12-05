@@ -14,7 +14,7 @@
   let vault = null;      // { key, salt, iter }
   let team = null;       // { key, room }
   let sync = null;
-  let ui = { tab: 'essentiels', q: '', chips: [], etabFilter: '', open: {} };
+  let ui = { tab: 'accueil', spec: '', q: '', chips: [], etabFilter: '', open: {} };
   let lastActivity = Date.now();
   let hiddenAt = 0;
   let saveTimer = null;
@@ -89,7 +89,7 @@
     return {
       v: 1, teamCode: K.formatCode(code), dbUrl: CFG.firebaseDatabaseUrl || '', seedT: 0,
       contacts: {}, etabs: {}, requests: {}, tomb: {},
-      prefs: { nom: '', autoLock: CFG.autoLockMinutes || 5, favoris: [] }, role: 'editeur'
+      prefs: { nom: '', autoLock: CFG.autoLockMinutes || 5, favoris: [], specialites: (CFG.specialitesAccueil || []).slice() }, role: 'editeur'
     };
   }
 
@@ -119,7 +119,7 @@
   /* ---------- Ecran de verrouillage ---------- */
   function lockShell(...content) {
     const lock = $('#lock');
-    lock.replaceChildren(h('div', { class: 'lock-card' },
+    lock.replaceChildren(h('div', { class: 'head lock-head' }, emergencyBar()), h('div', { class: 'lock-card' },
       h('img', { src: 'icons/icon-192.png', alt: '', width: 96, height: 96, class: 'lock-logo' }),
       h('h1', { class: 'lock-title' }, 'LeSacA', h('span', {}, '_Urge')),
       h('p', { class: 'lock-sub' }, 'Annuaire des urgences'),
@@ -293,28 +293,45 @@
   }
 
   /* ---------- Application ---------- */
+  /* ---------- Numeros d'urgence internes (toujours visibles, en anglais) ---------- */
+  const EMERGENCY = CFG.urgences || [];
+  function emergencyBar() {
+    return h('div', { class: 'emerg', role: 'region', 'aria-label': 'Emergency numbers' },
+      EMERGENCY.map(u => h('button', { type: 'button', class: 'emerg-btn', onclick: () => emergencySheet(u) },
+        h('span', { class: 'emerg-num' }, u.n), h('span', { class: 'emerg-label' }, u.label))));
+  }
+  function emergencySheet(u) {
+    sheet(u.label,
+      h('div', { class: 'big-num emerg-big' }, u.n),
+      h('p', { class: 'note' }, u.fr || ''),
+      h('p', { class: 'internal-only' }, 'Internal number — dial from a hospital phone only.', h('br'), 'Numéro interne : non joignable depuis un téléphone extérieur.'),
+      h('button', { class: 'btn block', type: 'button', onclick: () => copy(u.n) }, icon('copy'), 'Copier'));
+  }
+
   function startApp() {
     $('#lock').hidden = true; $('#lock').replaceChildren();
     const app = $('#app'); app.hidden = false;
     app.replaceChildren(
-      h('header', { class: 'topbar' },
-        h('div', { class: 'brand' }, h('img', { src: 'icons/icon-64.png', alt: '', width: 34, height: 34 }),
-          h('div', {}, h('div', { class: 'brand-name' }, 'LeSacA', h('b', {}, '_Urge')), h('div', { class: 'brand-sub' }, 'Annuaire des urgences'))),
-        h('button', { id: 'syncPill', class: 'sync-pill', type: 'button', title: 'Mettre à jour', onclick: updateNow },
-          h('span', { class: 'dot' }), h('span', { class: 'label' }, 'Local')),
-        h('button', { class: 'icon-btn', type: 'button', title: 'Verrouiller', 'aria-label': 'Verrouiller', onclick: () => lock() }, icon('lock'))),
-      h('div', { class: 'searchbar' }, icon('search'),
-        h('input', { id: 'q', type: 'search', placeholder: 'Service, spécialité, numéro, mot-clé…', autocomplete: 'off', 'aria-label': 'Rechercher', value: ui.q,
-          oninput: (e) => { ui.q = e.target.value; renderView(); } })),
+      h('div', { class: 'head' },
+        h('header', { class: 'topbar' },
+          h('div', { class: 'brand' }, h('img', { src: 'icons/icon-64.png', alt: '', width: 34, height: 34 }),
+            h('div', {}, h('div', { class: 'brand-name' }, 'LeSacA', h('b', {}, '_Urge')), h('div', { class: 'brand-sub' }, 'Annuaire des urgences'))),
+          h('button', { id: 'syncPill', class: 'sync-pill', type: 'button', title: 'Mettre à jour', onclick: updateNow },
+            h('span', { class: 'dot' }), h('span', { class: 'label' }, 'Local')),
+          h('button', { class: 'icon-btn', type: 'button', title: 'Verrouiller', 'aria-label': 'Verrouiller', onclick: () => lock() }, icon('lock'))),
+        emergencyBar(),
+        h('div', { class: 'searchbar' }, icon('search'),
+          h('input', { id: 'q', type: 'search', placeholder: 'Spécialité, service, numéro, mot-clé…', autocomplete: 'off', 'aria-label': 'Rechercher', value: ui.q,
+            oninput: (e) => { ui.q = e.target.value; ui.spec = ''; renderView(); } }))),
       h('div', { id: 'view', class: 'view' }),
       h('nav', { class: 'tabbar', 'aria-label': 'Sections' },
-        tabBtn('essentiels', 'star', 'Essentiels'), tabBtn('annuaire', 'book', 'Hôpital'),
+        tabBtn('accueil', 'star', 'Accueil'), tabBtn('annuaire', 'book', 'Hôpital'),
         tabBtn('exterieurs', 'globe', 'Extérieurs'), tabBtn('reglages', 'gear', 'Réglages')));
     startSync();
     render();
   }
   function tabBtn(id, ic, label) {
-    return h('button', { type: 'button', class: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, icon(ic), h('span', {}, label));
+    return h('button', { type: 'button', class: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; ui.spec = ''; render(); window.scrollTo(0, 0); } }, icon(ic), h('span', {}, label));
   }
 
   function render() {
@@ -330,13 +347,17 @@
     if (ui.tab === 'reglages') content = viewSettings();
     else if (ui.tab === 'exterieurs') content = viewExternal();
     else if (ui.q.trim()) content = viewSearch();
+    else if (ui.spec) content = viewSpecialty(ui.spec);
     else if (ui.tab === 'annuaire') content = viewInternal();
-    else content = viewEssentials();
-    v.replaceChildren(...[].concat(content));
+    else content = viewHome();
+    v.replaceChildren(...[].concat(content).flat(Infinity).filter(x => x != null && x !== false));
   }
 
   function sortContacts(list) {
     return list.sort((a, b) => (a.ordre ?? 1e9) - (b.ordre ?? 1e9) || Core.norm(a.service).localeCompare(Core.norm(b.service)));
+  }
+  function byCat(list) {
+    return sortContacts(list).sort((a, b) => Core.CAT_ORDER.indexOf(Core.catOf(a)) - Core.CAT_ORDER.indexOf(Core.catOf(b)));
   }
   function groupBy(list, keyFn) {
     const m = new Map();
@@ -344,27 +365,85 @@
     return m;
   }
 
+  /* ---------- Specialites ---------- */
+  const specsOf = (c) => { const l = Core.splitSpecs(c.specialite); return l.length ? l : ['Autres']; };
+  function internalContacts() { const ints = internalIds(); return contactsList().filter(c => ints.includes(c.etab)); }
+  function allSpecialties() {
+    const m = new Map();
+    internalContacts().forEach(c => specsOf(c).forEach(s => { const k = Core.norm(s); if (!m.has(k)) m.set(k, { name: s, n: 0 }); m.get(k).n++; }));
+    return [...m.values()].sort((a, b) => (a.name === 'Autres') - (b.name === 'Autres') || Core.norm(a.name).localeCompare(Core.norm(b.name)));
+  }
+  function contactsOfSpec(name) {
+    const k = Core.norm(name);
+    return internalContacts().filter(c => specsOf(c).some(s => Core.norm(s) === k));
+  }
+  function homeSpecs() {
+    const all = allSpecialties();
+    const want = (S.prefs.specialites || CFG.specialitesAccueil || []).map(Core.norm);
+    const chosen = want.map(k => all.find(s => Core.norm(s.name) === k)).filter(Boolean);
+    return { chosen, others: all.filter(s => !chosen.includes(s)) };
+  }
+  function openSpec(name) { ui.spec = name; ui.q = ''; const q = $('#q'); if (q) q.value = ''; renderView(); window.scrollTo(0, 0); }
+
+  function legend() {
+    return h('div', { class: 'legend' }, Core.CAT_ORDER.map(k => h('span', { class: 'lg cat-' + k }, k === 'infirmier' ? 'Infirmier' : k === 'assec' ? 'AS / secrétariat' : Core.CATS[k])));
+  }
+
+  // Pastille compacte : numero + libelle court (accueil)
+  function quickNum(c, n, label) {
+    return h('button', { type: 'button', class: 'qnum cat-' + Core.catOf(c), onclick: () => numberSheet(c, n) },
+      h('span', { class: 'qn' }, Core.formatNumber(n.n)), h('span', { class: 'ql' }, label));
+  }
+  function shortLabel(c, specName) {
+    const role = Core.ROLES[c.role] || c.role || '';
+    const svc = Core.norm(c.service).startsWith(Core.norm(specName)) ? '' : c.service;
+    const r = role && !Core.norm(svc).includes(Core.norm(role).split(' ')[0]) ? role : '';
+    return [svc, r].filter(Boolean).join(' · ') || role || c.service;
+  }
+
   /* ---------- Vues ---------- */
-  function viewEssentials() {
-    const ints = internalIds();
-    const alerts = sortContacts(contactsList().filter(c => c.alerte));
+  function viewHome() {
+    const { chosen, others } = homeSpecs();
     const favs = S.prefs.favoris.map(id => S.contacts[id]).filter(Boolean);
-    const su = sortContacts(contactsList().filter(c => ints.includes(c.etab) && Core.norm(c.section) === 'structure des urgences' && !c.alerte));
+    const cards = chosen.map(sp => {
+      const list = byCat(contactsOfSpec(sp.name));
+      const docs = list.filter(c => Core.catOf(c) === 'medecin');
+      return h('section', { class: 'spec-card' },
+        h('button', { type: 'button', class: 'spec-head', onclick: () => openSpec(sp.name) },
+          h('span', {}, sp.name), h('span', { class: 'more' }, 'Service', h('span', { class: 'n' }, list.length), '›')),
+        h('div', { class: 'qnums' }, docs.length
+          ? docs.flatMap(c => (c.numeros || []).map(n => quickNum(c, n, shortLabel(c, sp.name))))
+          : h('span', { class: 'hint' }, 'Pas de numéro médecin enregistré — voir le service.')));
+    });
     return [
-      ...alerts.map(c => h('button', { class: 'alert-btn', type: 'button', onclick: () => numberSheet(c, c.numeros[0]) },
-        h('span', { class: 'alert-num' }, (c.numeros[0] || {}).n || ''), h('span', {}, c.service))),
-      favs.length ? section('Favoris', favs.map(c => contactRow(c))) : h('p', { class: 'hint' }, 'Astuce : touchez l\'étoile d\'un contact pour l\'ajouter aux favoris.'),
-      su.length ? section('Structure des urgences', su.map(c => contactRow(c))) : null,
+      legend(),
+      cards.length ? cards : h('p', { class: 'hint' }, 'Choisissez vos spécialités d\'accueil dans Réglages.'),
+      others.length ? section('Autres spécialités', h('div', { class: 'chips spec-chips' }, others.map(s => h('button', { type: 'button', class: 'chip', onclick: () => openSpec(s.name) }, s.name, h('span', { class: 'n' }, s.n))))) : null,
+      favs.length ? section('Favoris', favs.map(c => contactRow(c, true))) : h('p', { class: 'hint' }, 'Astuce : touchez l\'étoile d\'un contact pour l\'ajouter aux favoris.'),
       canEdit() ? fab() : null
     ];
   }
 
+  function catGroups(list) {
+    const g = groupBy(byCat(list), c => Core.catOf(c));
+    return Core.CAT_ORDER.filter(k => g.has(k)).map(k => [h('h4', { class: 'cat-title cat-' + k }, Core.CATS[k]), g.get(k).map(c => contactRow(c))]);
+  }
+
+  function viewSpecialty(name) {
+    const list = contactsOfSpec(name);
+    return [
+      h('button', { type: 'button', class: 'back', onclick: () => { ui.spec = ''; renderView(); } }, '‹ Retour'),
+      h('h2', { class: 'spec-title' }, name),
+      legend(),
+      list.length ? h('section', { class: 'block' }, catGroups(list)) : empty('Aucun numéro pour cette spécialité.'),
+      canEdit() ? fab(name) : null
+    ];
+  }
+
   function viewInternal() {
-    const ints = internalIds();
-    const list = sortContacts(contactsList().filter(c => ints.includes(c.etab)));
-    if (!list.length) return [empty('Aucun numéro interne. Ajoutez-en avec le bouton +, ou importez un fichier (Réglages).'), canEdit() ? fab() : null];
-    const groups = groupBy(list, c => c.section || 'Autres');
-    return [...[...groups].map(([sec, items]) => collapsible('int:' + sec, sec, items.length, items.map(c => contactRow(c)))), canEdit() ? fab() : null];
+    const specs = allSpecialties();
+    if (!specs.length) return [empty('Aucun numéro interne. Ajoutez-en avec le bouton +, ou importez un fichier (Réglages).'), canEdit() ? fab() : null];
+    return [legend(), ...specs.map(sp => collapsible('spec:' + sp.name, sp.name, sp.n, catGroups(contactsOfSpec(sp.name)))), canEdit() ? fab() : null];
   }
 
   function viewSearch() {
@@ -438,8 +517,8 @@
     return d;
   }
   function empty(msg) { return h('p', { class: 'empty' }, msg); }
-  function fab() {
-    return h('button', { class: 'fab', type: 'button', 'aria-label': 'Ajouter un contact', onclick: () => contactForm(null, internalIds()[0]) }, icon('plus'));
+  function fab(spec) {
+    return h('button', { class: 'fab', type: 'button', 'aria-label': 'Ajouter un contact', onclick: () => contactForm(null, internalIds()[0], spec) }, icon('plus'));
   }
 
   function contactRow(c, showWhere, inEtab) {
@@ -448,7 +527,7 @@
     const roleLabel = Core.ROLES[c.role] || c.role;
     const title = inEtab ? (roleLabel || 'Numéro') : c.service;
     const sub = inEtab ? '' : [roleLabel, showWhere ? (e && !e.interne ? e.nom : c.section) : ''].filter(Boolean).join(' · ');
-    return h('div', { class: 'contact' + (c.alerte ? ' is-alert' : '') },
+    return h('div', { class: 'contact' },
       h('button', { class: 'star' + (fav ? ' on' : ''), type: 'button', 'aria-label': fav ? 'Retirer des favoris' : 'Ajouter aux favoris', 'aria-pressed': String(fav),
         onclick: () => { S.prefs.favoris = fav ? S.prefs.favoris.filter(x => x !== c.id) : S.prefs.favoris.concat(c.id); persist(); renderView(); } }, icon('star')),
       h('button', { class: 'who', type: 'button', onclick: () => detailSheet(c) },
@@ -461,7 +540,7 @@
 
   function numBtn(c, n) {
     const full = Core.isFullNumber(n.n);
-    return h('button', { class: 'num' + (full ? ' full' : ''), type: 'button', title: n.note || '', onclick: (ev) => { ev.stopPropagation(); numberSheet(c, n); } },
+    return h('button', { class: 'num cat-' + Core.catOf(c) + (full ? ' full' : ''), type: 'button', title: n.note || '', onclick: (ev) => { ev.stopPropagation(); numberSheet(c, n); } },
       Core.formatNumber(n.n), n.note ? h('small', {}, n.note) : null);
   }
 
@@ -483,18 +562,21 @@
   function numberSheet(c, n) {
     if (!n) return;
     const e = etabOf(c) || S.etabs[c.etab];
-    const plan = Core.dialPlan(n.n, e);
+    const plan = Core.dialPlan(n.n, e, c);
     const internal = e && e.interne;
     const mainEtab = Object.values(S.etabs).find(x => x.interne);
     const deskPrefix = !internal && mainEtab && mainEtab.prefixeExterieur ? Core.digits(mainEtab.prefixeExterieur) : '';
     let info;
     if (plan) info = plan.via === 'sda' ? 'Composé depuis le téléphone : ' + Core.formatNumber(plan.tel) : null;
+    else if (c.interneSeul) info = 'Numéro interne : non joignable depuis un téléphone extérieur. À composer depuis un poste de l\'hôpital.';
+    else if (Core.sdaExcluded(n.n, e)) info = 'Ce poste n\'est pas joignable depuis l\'extérieur : à composer depuis un poste de l\'hôpital.';
     else if (e && e.appelMobile === false) info = 'Appel depuis le téléphone désactivé pour cet établissement.';
     else if (!Core.isFullNumber(n.n)) info = 'Numéro court : à composer depuis un poste de l\'établissement. Pour l\'appeler depuis votre téléphone, renseignez la règle d\'appel de l\'établissement (Réglages > Établissements).';
-    const std = e && e.standard && !plan ? Core.parseNumbers(e.standard)[0] : null;
+ const std = e && e.standard && !plan && !c.interneSeul ? Core.parseNumbers(e.standard)[0] : null;
     const stdPlan = std ? Core.dialPlan(std.n, Object.assign({}, e, { appelMobile: true })) : null;
     sheet(c.service + (c.role ? ' — ' + (Core.ROLES[c.role] || c.role) : ''),
       h('div', { class: 'big-num' }, Core.formatNumber(n.n)),
+      h('p', { class: 'cat-line' }, h('span', { class: 'lg cat-' + Core.catOf(c) }, Core.CATS[Core.catOf(c)])),
       n.note ? h('p', { class: 'note' }, n.note) : null,
       plan ? h('a', { class: 'btn call block', href: 'tel:' + plan.tel }, icon('phone'), 'Appeler') : null,
       info ? h('p', { class: 'hint' }, info) : null,
@@ -509,7 +591,10 @@
     sheet(c.service,
       h('dl', { class: 'detail' },
         h('dt', {}, 'Établissement'), h('dd', {}, e ? e.nom : '—'),
+        c.specialite ? [h('dt', {}, 'Spécialité'), h('dd', {}, Core.splitSpecs(c.specialite).join(' · '))] : null,
         c.section ? [h('dt', {}, 'Section'), h('dd', {}, c.section)] : null,
+        h('dt', {}, 'Catégorie'), h('dd', {}, Core.CATS[Core.catOf(c)] + (c.categorie ? '' : ' (déduite de la fonction)')),
+        c.interneSeul ? [h('dt', {}, 'Appel'), h('dd', {}, 'Non joignable depuis l\'extérieur')] : null,
         c.role ? [h('dt', {}, 'Fonction'), h('dd', {}, Core.ROLES[c.role] ? Core.ROLES[c.role] + ' (' + c.role + ')' : c.role)] : null,
         h('dt', {}, 'Numéros'), h('dd', { class: 'nums' }, (c.numeros || []).map(n => numBtn(c, n))),
         c.index ? [h('dt', {}, 'Mots-clés (indexés)'), h('dd', {}, Core.splitKeywords(c.index).join(' · '))] : null,
@@ -528,32 +613,39 @@
   }
   function datalist(id, values) { return h('datalist', { id }, [...new Set(values.filter(Boolean))].sort().map(v => h('option', { value: v }))); }
 
-  function contactForm(c, etabId) {
+  function contactForm(c, etabId, spec) {
     if (!canEdit()) return;
     const isNew = !c;
-    c = c ? JSON.parse(JSON.stringify(c)) : { id: Core.uid('c_'), etab: etabId || internalIds()[0] || '', section: '', service: '', role: '', numeros: [], index: '', commentaire: '', aVerifier: false, alerte: false, ordre: Date.now() };
+    c = c ? JSON.parse(JSON.stringify(c)) : { id: Core.uid('c_'), etab: etabId || internalIds()[0] || '', section: '', specialite: spec || '', categorie: '', service: spec || '', role: '', numeros: [], index: '', commentaire: '', aVerifier: false, interneSeul: false, ordre: Date.now() };
     const etabs = Object.values(S.etabs).sort((a, b) => (b.interne - a.interne) || a.nom.localeCompare(b.nom));
     if (!etabs.length) { toast('Créez d\'abord un établissement.'); etabForm(null, true); return; }
     const f = {
       etab: h('select', {}, etabs.map(e => h('option', { value: e.id, selected: e.id === c.etab }, e.nom + (e.interne ? ' (mon hôpital)' : '')))),
       section: h('input', { value: c.section, list: 'dl-sec', placeholder: 'ex. Chirurgie (+2)' }),
+      spec: h('input', { value: c.specialite || '', list: 'dl-spec', placeholder: 'ex. Cardiologie (plusieurs : séparer par des virgules)' }),
+      cat: h('select', {}, h('option', { value: '' }, 'Automatique (selon la fonction)'),
+        Core.CAT_ORDER.map(k => h('option', { value: k, selected: c.categorie === k }, Core.CATS[k]))),
       service: h('input', { value: c.service, required: true, placeholder: 'ex. Orthopédie, Gériatrie…' }),
       role: h('input', { value: c.role, list: 'dl-role', placeholder: 'MED, INT, SDS, AST, SEC…' }),
       nums: h('textarea', { rows: 3, placeholder: '2086\n04 94 14 56 00 — astreinte nuit' }, Core.numbersToText(c.numeros)),
       index: h('input', { value: c.index, placeholder: 'gériatrie, EHPAD, court séjour' }),
       com: h('textarea', { rows: 2 }, c.commentaire),
       verif: h('input', { type: 'checkbox', checked: c.aVerifier }),
-      alerte: h('input', { type: 'checkbox', checked: c.alerte })
+      interne: h('input', { type: 'checkbox', checked: c.interneSeul })
     };
     const err = h('p', { class: 'err' });
     sheet(isNew ? 'Nouveau contact' : 'Modifier le contact',
       datalist('dl-sec', contactsList().map(x => x.section)), datalist('dl-role', Object.keys(Core.ROLES)),
-      field('Établissement', f.etab), field('Section / pôle', f.section), field('Service *', f.service), field('Fonction', f.role),
+      datalist('dl-spec', contactsList().flatMap(x => Core.splitSpecs(x.specialite))),
+      field('Établissement', f.etab), field('Spécialité', f.spec, 'Regroupe les numéros sur l\'accueil et dans l\'onglet Hôpital.'),
+      field('Service *', f.service), field('Fonction', f.role),
+      field('Catégorie (couleur)', f.cat, 'Bordeaux : médecin (dont interne, astreinte) · bleu : infirmier / salle de soins · vert : aide-soignant / secrétariat.'),
+      field('Section / pôle', f.section),
       field('Numéros *', f.nums, 'Un numéro par ligne, suivi éventuellement d\'une note (« 2086 — nuit »).'),
       field('Mots-clés indexés', f.index, 'Séparés par des virgules. Servent à la recherche et aux filtres, même s\'ils ne figurent pas dans le nom du service.'),
       field('Commentaire non indexé', f.com, 'Affiché sur la fiche, ignoré par la recherche.'),
       h('label', { class: 'check' }, f.verif, ' Numéro à vérifier'),
-      h('label', { class: 'check' }, f.alerte, ' Bouton d\'alerte rouge (onglet Essentiels)'),
+      h('label', { class: 'check' }, f.interne, ' Non joignable depuis un téléphone extérieur'),
       err,
       h('div', { class: 'row-actions' },
         !isNew ? h('button', { class: 'btn danger', type: 'button', onclick: () => {
@@ -563,8 +655,9 @@
           const numeros = Core.parseNumbers(f.nums.value);
           if (!f.service.value.trim()) { err.textContent = 'Le service est obligatoire.'; return; }
           if (!numeros.length || numeros.some(n => !Core.digits(n.n))) { err.textContent = 'Saisissez au moins un numéro valide (un par ligne).'; return; }
-          Object.assign(c, { etab: f.etab.value, section: f.section.value.trim(), service: f.service.value.trim(), role: f.role.value.trim().toUpperCase(),
-            numeros, index: f.index.value.trim(), commentaire: f.com.value.trim(), aVerifier: f.verif.checked, alerte: f.alerte.checked });
+          Object.assign(c, { etab: f.etab.value, section: f.section.value.trim(), specialite: Core.splitSpecs(f.spec.value).join(', '), categorie: f.cat.value, service: f.service.value.trim(), role: f.role.value.trim().toUpperCase(),
+            numeros, index: f.index.value.trim(), commentaire: f.com.value.trim(), aVerifier: f.verif.checked, interneSeul: f.interne.checked });
+          delete c.alerte;
           closeSheet(); saveRecord(c); toast('Enregistré' + (S.dbUrl ? ' et partagé' : ''));
         } }, 'Enregistrer')));
   }
@@ -579,6 +672,7 @@
       standard: h('input', { value: e.standard, inputmode: 'tel', placeholder: '04 xx xx xx xx' }),
       mobile: h('input', { type: 'checkbox', checked: e.appelMobile !== false }),
       sda: h('input', { value: e.prefixeSDA, inputmode: 'numeric', placeholder: 'ex. 048316' }),
+      excl: h('input', { value: e.sdaExclus || '', inputmode: 'numeric', placeholder: 'ex. 3, 6' }),
       ext: h('input', { value: e.prefixeExterieur, inputmode: 'numeric', placeholder: 'ex. 0' }),
       index: h('input', { value: e.index, placeholder: 'gériatrie, SSR, Toulon…' }),
       com: h('textarea', { rows: 2 }, e.commentaire)
@@ -591,6 +685,7 @@
       field('Standard', f.standard),
       h('label', { class: 'check' }, f.mobile, ' Autoriser l\'appel depuis le téléphone'),
       field('Préfixe d\'appel direct (SDA)', f.sda, 'Chiffres ajoutés devant un numéro court pour obtenir le numéro complet (10 chiffres) composé depuis un portable. À confirmer auprès du standard : tous les postes ne sont pas forcément joignables en direct.'),
+      field('Postes non joignables de l\'extérieur (commençant par)', f.excl, 'Premiers chiffres des numéros courts exclus de l\'appel direct, séparés par des virgules (ex. 3, 6).'),
       f.interne.checked || e.interne ? field('Préfixe de ligne extérieure (postes fixes)', f.ext, 'Affiché comme rappel pour appeler un numéro extérieur depuis un poste de l\'hôpital.') : null,
       field('Mots-clés indexés', f.index, 'Appliqués à tous les services de l\'établissement pour la recherche et les filtres.'),
       field('Commentaire non indexé', f.com),
@@ -605,7 +700,7 @@
           const sda = Core.digits(f.sda.value);
           if (sda && (sda.length < 4 || sda.length > 8)) { err.textContent = 'Préfixe SDA : 4 à 8 chiffres.'; return; }
           Object.assign(e, { nom: f.nom.value.trim(), interne: f.interne.checked, standard: f.standard.value.trim(), appelMobile: f.mobile.checked,
-            prefixeSDA: sda, prefixeExterieur: Core.digits(f.ext.value), index: f.index.value.trim(), commentaire: f.com.value.trim() });
+            prefixeSDA: sda, sdaExclus: (f.excl.value.match(/\d+/g) || []).join(', '), prefixeExterieur: Core.digits(f.ext.value), index: f.index.value.trim(), commentaire: f.com.value.trim() });
           closeSheet(); saveRecord(e); toast('Établissement enregistré');
         } }, 'Enregistrer')));
   }
@@ -635,6 +730,16 @@
           'Associé aux modifications et aux demandes que vous envoyez.'),
         h('p', { class: 'hint' }, 'Droits : ' + (CFG.profilsActifs ? (S.role === 'editeur' ? 'éditeur' : 'lecture seule') : 'tous les droits (profils non activés)'))),
 
+      section('Spécialités de l\'accueil',
+        h('p', { class: 'hint' }, 'Cochées : affichées sur l\'accueil avec les numéros des médecins, dans l\'ordre de sélection.'),
+        h('div', { class: 'spec-pick' }, allSpecialties().filter(sp => sp.name !== 'Autres').map(sp => {
+          const sel = (S.prefs.specialites || []).map(Core.norm);
+          return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: sel.includes(Core.norm(sp.name)), onchange: (ev) => {
+            const cur = (S.prefs.specialites || []).filter(x => Core.norm(x) !== Core.norm(sp.name));
+            S.prefs.specialites = ev.target.checked ? cur.concat(sp.name) : cur; persist();
+          } }), ' ' + sp.name);
+        }))),
+
       section('Sécurité',
         field('Verrouillage automatique', h('select', { onchange: (e) => { S.prefs.autoLock = +e.target.value; persist(); } },
           [1, 2, 5, 15, 30, 60, 240].map(m => h('option', { value: m, selected: S.prefs.autoLock === m }, m < 60 ? m + ' min' : (m / 60) + ' h')))),
@@ -660,7 +765,7 @@
 
       canEdit() ? section('Établissements',
         etabs.map(e => h('button', { class: 'list-btn', type: 'button', onclick: () => etabForm(e) },
-          h('span', {}, e.nom), h('small', {}, (e.interne ? 'Mon hôpital · ' : '') + (e.appelMobile === false ? 'appel téléphone désactivé' : e.prefixeSDA ? 'SDA ' + e.prefixeSDA : 'pas de règle SDA')))),
+          h('span', {}, e.nom), h('small', {}, (e.interne ? 'Mon hôpital · ' : '') + (e.appelMobile === false ? 'appel téléphone désactivé' : e.prefixeSDA ? 'SDA ' + e.prefixeSDA + (e.sdaExclus ? ' (sauf ' + e.sdaExclus + ')' : '') : 'pas de règle SDA')))),
         h('button', { class: 'btn', type: 'button', onclick: () => etabForm(null, false) }, icon('plus'), 'Ajouter un établissement')) : null,
 
       section('Demandes de mise à jour' + (reqs.length ? ' (' + reqs.length + ')' : ''),
@@ -743,8 +848,8 @@
       }
       const numeros = Core.parseNumbers(r.numeros);
       const same = contactsList().find(c => c.etab === e.id && Core.norm(c.service) === Core.norm(r.service) && Core.norm(c.role) === Core.norm(r.role));
-      const rec = Object.assign(same ? JSON.parse(JSON.stringify(same)) : { id: Core.uid('c_'), ordre: Date.now() + added, aVerifier: false, alerte: false },
-        { etab: e.id, section: r.section, service: r.service, role: r.role.toUpperCase(), numeros, index: r.index, commentaire: r.commentaire });
+      const rec = Object.assign(same ? JSON.parse(JSON.stringify(same)) : { id: Core.uid('c_'), ordre: Date.now() + added, aVerifier: false, interneSeul: false },
+        { etab: e.id, section: r.section, specialite: Core.splitSpecs(r.specialite).join(', '), categorie: Core.CATS[Core.norm(r.categorie)] ? Core.norm(r.categorie) : '', service: r.service, role: r.role.toUpperCase(), numeros, index: r.index, commentaire: r.commentaire });
       saveRecord(rec, true); same ? updated++ : added++;
     }
     render(); toast(added + ' ajouté(s), ' + updated + ' mis à jour', 3500);
