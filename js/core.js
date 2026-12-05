@@ -5,8 +5,28 @@
 (function (root) {
   const ROLES = {
     MED: 'Médecin', INT: 'Interne', SDS: 'Salle de soins', AST: 'Astreinte', SEC: 'Secrétariat',
-    IDE: 'Infirmier', IADE: 'IADE', FAX: 'Fax', 'GARDE WE': 'Garde week-end'
+    IDE: 'Infirmier', IADE: 'IADE', FAX: 'Fax', 'GARDE WE': 'Garde week-end', AS: 'Aide-soignant',
+    IPA: 'IPA', IAO: 'IAO', IBODE: 'IBODE', 'MED AST': 'Médecin d\'astreinte'
   };
+
+  /* Categories de numeros (couleur des pastilles) */
+  const CATS = {
+    medecin: 'Médecin', infirmier: 'Infirmier / salle de soins', assec: 'Aide-soignant / secrétariat', autre: 'Autre'
+  };
+  const CAT_ORDER = ['medecin', 'infirmier', 'assec', 'autre'];
+  const ROLE_CAT = {
+    MED: 'medecin', INT: 'medecin', AST: 'medecin', 'MED AST': 'medecin', 'GARDE WE': 'medecin',
+    IDE: 'infirmier', IADE: 'infirmier', IBODE: 'infirmier', SDS: 'infirmier', IAO: 'infirmier', IPA: 'infirmier',
+    AS: 'assec', SEC: 'assec'
+  };
+  // Categorie explicite de la fiche, sinon deduite de la fonction
+  function catOf(c) {
+    if (c && CATS[c.categorie]) return c.categorie;
+    return ROLE_CAT[String((c && c.role) || '').trim().toUpperCase()] || 'autre';
+  }
+  function splitSpecs(spec) {
+    return String(spec || '').split(/[,;]+/).map(s => s.trim()).filter(Boolean);
+  }
 
   function norm(s) {
     return String(s == null ? '' : s).toLowerCase()
@@ -23,7 +43,7 @@
   // Texte indexe : tout sauf le commentaire libre (non indexe)
   function haystack(c, etab) {
     const nums = (c.numeros || []).map(x => digits(x.n) + ' ' + (x.note || '')).join(' ');
-    return norm([c.section, c.service, c.role, ROLES[c.role] || '', c.index, nums,
+    return norm([c.section, c.specialite, c.service, c.role, ROLES[c.role] || '', c.index, nums,
       etab ? etab.nom : '', etab ? etab.index : ''].join(' '));
   }
 
@@ -59,17 +79,26 @@
      - numero complet (10 chiffres ou +...) : compose tel quel ;
      - numero court : prefixe SDA de l'etablissement + numero court, seulement si
        le resultat fait 10 chiffres ;
-     - appel interdit si l'etablissement l'a desactive.
+     - appel interdit si l'etablissement l'a desactive, si la fiche est marquee
+       « non joignable depuis l'exterieur », ou si le numero court commence par un
+       chiffre exclu de la SDA (etab.sdaExclus, ex. « 3, 6 »).
      Retourne { tel, via } ou null. */
-  function dialPlan(n, etab) {
+  function dialPlan(n, etab, contact) {
     const raw = String(n || '').trim();
     const d = digits(raw);
     if (!d) return null;
     if (etab && etab.appelMobile === false) return null;
+    if (contact && contact.interneSeul) return null;
     if (isFullNumber(raw)) return { tel: /^\+/.test(raw) ? '+' + d : d, via: 'direct' };
+    if (sdaExcluded(d, etab)) return null;
     const p = etab ? digits(etab.prefixeSDA) : '';
     if (p && (p + d).length === 10) return { tel: p + d, via: 'sda' };
     return null;
+  }
+  function sdaExcluded(n, etab) {
+    const d = digits(n);
+    if (!d || isFullNumber(n)) return false;
+    return String((etab && etab.sdaExclus) || '').split(/[^\d]+/).filter(Boolean).some(x => d.startsWith(x));
   }
 
   // Lignes "numero note" -> [{n, note}]
@@ -85,7 +114,7 @@
   }
 
   // ---------- CSV ----------
-  const CSV_COLS = ['type', 'etablissement', 'section', 'service', 'role', 'numeros', 'index', 'commentaire'];
+  const CSV_COLS = ['type', 'etablissement', 'section', 'specialite', 'service', 'role', 'categorie', 'numeros', 'index', 'commentaire'];
 
   function parseCSV(text) {
     text = String(text || '').replace(/^﻿/, '');
@@ -127,7 +156,7 @@
     const lines = [CSV_COLS.join(';')];
     contacts.forEach(c => {
       const e = etabs[c.etab] || {};
-      lines.push([e.interne ? 'interne' : 'externe', e.nom || '', c.section, c.service, c.role,
+      lines.push([e.interne ? 'interne' : 'externe', e.nom || '', c.section, c.specialite || '', c.service, c.role, c.categorie || '',
         (c.numeros || []).map(x => x.n + (x.note ? ' (' + x.note + ')' : '')).join(' / '),
         c.index, c.commentaire].map(csvCell).join(';'));
     });
@@ -140,7 +169,7 @@
     return prefix + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
   }
 
-  const api = { ROLES, norm, digits, splitKeywords, haystack, matches, hasKeyword, isFullNumber,
+  const api = { ROLES, CATS, CAT_ORDER, catOf, splitSpecs, sdaExcluded, norm, digits, splitKeywords, haystack, matches, hasKeyword, isFullNumber,
     formatNumber, dialPlan, parseNumbers, numbersToText, parseCSV, toCSV, CSV_COLS, uid };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LSUCore = api;

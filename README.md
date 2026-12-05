@@ -9,8 +9,15 @@ l'hôpital et des contacts extérieurs, partagé et mis à jour par les utilisat
 
 ## Fonctions
 
-- **Essentiels** : bouton rouge « 11 Incident agression », favoris (étoile), numéros de la structure des urgences.
-- **Hôpital** : numéros internes classés par section (soins critiques, médecine, chirurgie, radio, labo…).
+- **Numéros d'urgence internes en anglais**, toujours visibles en haut de l'écran (même verrouillé) :
+  **2222 Medical emergency**, **11 Aggression**, **14 Fire**. Non joignables depuis un téléphone extérieur
+  (`urgences` dans `js/config.js`).
+- **Accueil** : une carte par spécialité d'intérêt (choix dans Réglages) avec les **numéros des médecins
+  visibles immédiatement** ; un toucher sur la carte ouvre tout le service (médecins, salle de soins,
+  secrétariat des consultations…).
+- **Couleurs** : bordeaux = médecin (dont interne, astreinte), bleu = infirmier / salle de soins,
+  vert = aide-soignant / secrétariat, fond normal = autre. Catégorie déduite de la fonction ou forcée sur la fiche.
+- **Hôpital** : tous les numéros internes regroupés par spécialité (une fiche peut appartenir à plusieurs).
 - **Extérieurs** : contacts classés par **établissement puis service**, filtres par mots-clés
   (puces générées à partir des mots-clés indexés) et par établissement.
 - **Recherche** globale (sans accents, tous les mots) sur service, fonction, numéro et **mots-clés indexés**.
@@ -18,10 +25,10 @@ l'hôpital et des contacts extérieurs, partagé et mis à jour par les utilisat
   Exemple : un service « Court séjour » avec le mot-clé « gériatrie » sort pour la recherche « geriatrie ».
 - **Appel** : chaque établissement a son réglage « Autoriser l'appel depuis le téléphone », son standard
   et un **préfixe SDA** optionnel (préfixe + numéro court = numéro complet composé depuis un portable).
-  Hôpital principal : préfixe 048316 (04 83 16 + numéro court à 4 chiffres). Les numéros à 2 chiffres (11, 13, 16) restent internes.
+  Hôpital principal : préfixe 048316 (04 83 16 + numéro court à 4 chiffres), sauf postes commençant par 3 ou 6, non joignables de l'extérieur. Les numéros à 2 chiffres (11, 13, 16) et les fiches « non joignable depuis l'extérieur » restent internes.
 - Les fiches marquées **« à vérifier »** sont des lectures incertaines ou des numéros raturés sur les affiches source.
 - **Demandes de mise à jour** : depuis une fiche, envoi d'un message aux éditeurs (liste dans Réglages).
-- Import / export **CSV** (`type;etablissement;section;service;role;numeros;index;commentaire`).
+- Import / export **CSV** (`type;etablissement;section;specialite;service;role;categorie;numeros;index;commentaire`).
 
 ## Sécurité
 

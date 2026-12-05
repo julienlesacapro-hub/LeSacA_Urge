@@ -22,6 +22,22 @@ let n = 0; const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; 
   await t('SDA de longueur incohérente refusé', () => assert.strictEqual(C.dialPlan('11', { appelMobile: true, prefixeSDA: '048316' }), null));
   await t('appel désactivé', () => assert.strictEqual(C.dialPlan('0494145600', { appelMobile: false }), null));
 
+  const H = { appelMobile: true, prefixeSDA: '048316', sdaExclus: '3, 6' };
+  await t('postes 3xxx et 6xxx non joignables de l\'extérieur', () => {
+    assert.strictEqual(C.dialPlan('3673', H), null);
+    assert.strictEqual(C.dialPlan('6062', H), null);
+    assert.deepStrictEqual(C.dialPlan('2016', H), { tel: '0483162016', via: 'sda' });
+    assert.ok(C.sdaExcluded('3540', H) && !C.sdaExcluded('2054', H));
+  });
+  await t('fiche « interne seulement » jamais appelable', () => assert.strictEqual(C.dialPlan('2222', H, { interneSeul: true }), null));
+  await t('catégories', () => {
+    assert.strictEqual(C.catOf({ role: 'INT' }), 'medecin');
+    assert.strictEqual(C.catOf({ role: 'SDS' }), 'infirmier');
+    assert.strictEqual(C.catOf({ role: 'SEC' }), 'assec');
+    assert.strictEqual(C.catOf({ role: '' }), 'autre');
+    assert.strictEqual(C.catOf({ role: '', categorie: 'medecin' }), 'medecin');
+  });
+  await t('recherche par spécialité', () => assert.ok(C.matches({ service: 'USIC', specialite: 'Cardiologie', numeros: [] }, null, 'cardio')));
   await t('parseNumbers', () => assert.deepStrictEqual(C.parseNumbers('2086\n04 94 14 56 00 — GHT\n3711 / 06 22 91 65 39'),
     [{ n: '2086', note: '' }, { n: '04 94 14 56 00', note: 'GHT' }, { n: '3711', note: '' }, { n: '06 22 91 65 39', note: '' }]));
   await t('CSV aller-retour', () => {
