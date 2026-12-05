@@ -1,0 +1,766 @@
+/* LeSacA_Urge - application
+   Annuaire telephonique securise : numeros courts de l'hopital et contacts exterieurs.
+   ©2026 LESACA Julien - Tous droits reserves. */
+'use strict';
+(function () {
+  const CFG = window.LSU_CONFIG || {};
+  const Core = window.LSUCore;
+  const K = window.LSUCrypto;
+  const VAULT = 'lsu.vault.v1';
+  const FAILS = 'lsu.fails';
+  const NUMPAD = 'lsu.numpad';
+
+  let S = null;          // etat dechiffre (en memoire seulement quand deverrouille)
+  let vault = null;      // { key, salt, iter }
+  let team = null;       // { key, room }
+  let sync = null;
+  let ui = { tab: 'essentiels', q: '', chips: [], etabFilter: '', open: {} };
+  let lastActivity = Date.now();
+  let hiddenAt = 0;
+  let saveTimer = null;
+
+  const $ = (sel, el) => (el || document).querySelector(sel);
+
+  /* ---------- Construction DOM sure (jamais d'innerHTML avec des donnees) ---------- */
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked') el.checked = !!v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat(Infinity)) {
+      if (kid == null || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  const ICONS = {
+    phone: 'M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z',
+    star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
+    book: 'M5 4h10a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h10',
+    globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z',
+    gear: 'M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 13.5l1.6 1.2-1.8 3.1-1.9-.7a7 7 0 0 1-1.8 1l-.3 2h-3.6l-.3-2a7 7 0 0 1-1.8-1l-1.9.7-1.8-3.1 1.6-1.2a7 7 0 0 1 0-2.1L3.8 10l1.8-3.1 1.9.7a7 7 0 0 1 1.8-1l.3-2h3.6l.3 2a7 7 0 0 1 1.8 1l1.9-.7 1.8 3.1-1.6 1.3a7 7 0 0 1 0 2.1z',
+    lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+    plus: 'M12 5v14M5 12h14',
+    search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
+    copy: 'M8 8h11v13H8zM5 16H4V3h11v1',
+    edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+    x: 'M6 6l12 12M18 6 6 18',
+    refresh: 'M20 11a8 8 0 0 0-14.3-4.6L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.6L20 16M20 20v-4h-4',
+    msg: 'M4 5h16v11H9l-5 4z',
+    alert: 'M12 3 2 20h20zM12 10v5M12 17.5v.5'
+  };
+  function icon(name, cls) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    if (cls) svg.setAttribute('class', cls);
+    const p = document.createElementNS(ns, 'path'); p.setAttribute('d', ICONS[name]);
+    svg.append(p); return svg;
+  }
+
+  function toast(msg, ms) {
+    const t = $('#toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast.tm); toast.tm = setTimeout(() => { t.hidden = true; }, ms || 2200);
+  }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); toast('Copié : ' + text); }
+    catch (e) { toast('Copie impossible'); }
+  }
+  function fmtDate(t) {
+    if (!t) return '';
+    return new Date(t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+  }
+
+  /* ---------- Coffre local chiffre ---------- */
+  function readVault() { try { return JSON.parse(localStorage.getItem(VAULT) || 'null'); } catch (e) { return null; } }
+  async function saveNow() {
+    if (!S || !vault) return;
+    const node = await K.encryptJSON(vault.key, S);
+    localStorage.setItem(VAULT, JSON.stringify({ v: 1, salt: vault.salt, iter: vault.iter, iv: node.iv, ct: node.ct }));
+  }
+  function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveNow().catch(() => toast('Enregistrement impossible')), 250); }
+
+  function emptyState(code) {
+    return {
+      v: 1, teamCode: K.formatCode(code), dbUrl: CFG.firebaseDatabaseUrl || '', seedT: 0,
+      contacts: {}, etabs: {}, requests: {}, tomb: {},
+      prefs: { nom: '', autoLock: CFG.autoLockMinutes || 5, favoris: [] }, role: 'editeur'
+    };
+  }
+
+  async function mergeSeed() {
+    const seed = window.LSU_SEED;
+    if (!seed || !team) return 0;
+    let data;
+    try { data = await K.decryptJSON(team.key, seed); } catch (e) { return 0; }
+    if (!data || S.seedT >= data.t) return 0;
+    let n = 0;
+    for (const [map, src] of [['etabs', data.etabs], ['contacts', data.contacts]]) {
+      for (const id of Object.keys(src || {})) {
+        if (S[map][id] || S.tomb[id]) continue;
+        S[map][id] = src[id]; n++;
+      }
+    }
+    S.seedT = data.t;
+    return n;
+  }
+  async function seedReadable(key) {
+    if (!window.LSU_SEED) return false;
+    try { await K.decryptJSON(key, window.LSU_SEED); return true; } catch (e) { return false; }
+  }
+
+  /* ---------- Ecran de verrouillage ---------- */
+  function lockShell(...content) {
+    const lock = $('#lock');
+    lock.replaceChildren(h('div', { class: 'lock-card' },
+      h('img', { src: 'icons/icon-192.png', alt: '', width: 96, height: 96, class: 'lock-logo' }),
+      h('h1', { class: 'lock-title' }, 'LeSacA', h('span', {}, '_Urge')),
+      h('p', { class: 'lock-sub' }, 'Annuaire des urgences'),
+      ...content,
+      h('p', { class: 'copyright' }, '©2026 LESACA Julien · Tous droits réservés')));
+    lock.hidden = false; $('#app').hidden = true;
+    const f = lock.querySelector('input'); if (f) setTimeout(() => f.focus(), 50);
+  }
+
+  function secretInput(id, label, auto) {
+    const numeric = localStorage.getItem(NUMPAD) === '1';
+    return h('label', { class: 'field' }, h('span', {}, label),
+      h('input', { id, type: 'password', autocomplete: auto || 'current-password', inputmode: numeric ? 'numeric' : 'text', required: true }));
+  }
+  function numpadToggle() {
+    const on = localStorage.getItem(NUMPAD) === '1';
+    return h('button', { type: 'button', class: 'link', onclick: () => {
+      localStorage.setItem(NUMPAD, on ? '0' : '1');
+      document.querySelectorAll('#lock input[type=password]').forEach(i => { i.inputMode = on ? 'text' : 'numeric'; });
+      toast(on ? 'Clavier complet' : 'Clavier numérique');
+    } }, 'Clavier numérique / complet');
+  }
+
+  function showSetup() {
+    const err = h('p', { class: 'err', role: 'alert' });
+    const codeIn = h('input', { id: 'teamCode', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX' });
+    lockShell(
+      h('p', {}, 'Première ouverture sur cet appareil. Saisissez le ', h('b', {}, 'code d\'équipe'), ' transmis par l\'administrateur de l\'annuaire.'),
+      h('label', { class: 'field' }, h('span', {}, 'Code d\'équipe'), codeIn),
+      err,
+      h('button', { class: 'btn primary block', onclick: async (e) => {
+        const code = codeIn.value;
+        if (!K.isValidCode(code)) { err.textContent = 'Code invalide : 20 caractères (lettres et chiffres).'; return; }
+        e.target.disabled = true; err.textContent = 'Vérification…';
+        const t = await K.teamKeys(code);
+        if (window.LSU_SEED && !(await seedReadable(t.key))) {
+          err.textContent = 'Ce code ne correspond pas à l\'annuaire de cette application.';
+          e.target.disabled = false; return;
+        }
+        err.textContent = '';
+        showChoosePin(code);
+      } }, 'Continuer'),
+      h('details', { class: 'admin' }, h('summary', {}, 'Administrateur : créer un nouvel annuaire vide'),
+        h('p', {}, 'Génère un nouveau code d\'équipe. L\'annuaire initial intégré ne sera pas lisible avec ce code.'),
+        h('button', { class: 'btn', onclick: () => {
+          const c = K.generateCode();
+          if (confirm('Nouveau code d\'équipe :\n\n' + c + '\n\nNotez-le en lieu sûr : il sera nécessaire sur chaque appareil. Continuer ?')) showChoosePin(c);
+        } }, 'Générer un code d\'équipe')));
+  }
+
+  function showChoosePin(code) {
+    const err = h('p', { class: 'err', role: 'alert' });
+    lockShell(
+      h('p', {}, 'Choisissez le code de déverrouillage de l\'application sur cet appareil (6 caractères minimum). Une phrase de passe est plus sûre qu\'un code chiffré.'),
+      secretInput('pin1', 'Code de déverrouillage', 'new-password'),
+      secretInput('pin2', 'Confirmer', 'new-password'),
+      numpadToggle(),
+      err,
+      h('button', { class: 'btn primary block', onclick: async (e) => {
+        const a = $('#pin1').value, b = $('#pin2').value;
+        if (a.length < 6) { err.textContent = '6 caractères minimum.'; return; }
+        if (a !== b) { err.textContent = 'Les deux saisies diffèrent.'; return; }
+        e.target.disabled = true; err.textContent = 'Chiffrement…';
+        const salt = K.newSalt();
+        vault = { key: await K.vaultKey(a, salt, K.VAULT_ITER), salt, iter: K.VAULT_ITER };
+        S = emptyState(code);
+        team = await K.teamKeys(S.teamCode);
+        await mergeSeed();
+        await saveNow();
+        startApp();
+      } }, 'Créer et ouvrir'));
+  }
+
+  function showUnlock(msg) {
+    const err = h('p', { class: 'err', role: 'alert' }, msg || '');
+    const go = async (btn) => {
+      const f = JSON.parse(localStorage.getItem(FAILS) || '{"n":0,"until":0}');
+      if (Date.now() < f.until) { err.textContent = 'Trop d\'essais. Réessayez dans ' + Math.ceil((f.until - Date.now()) / 1000) + ' s.'; return; }
+      const v = readVault();
+      btn.disabled = true; err.textContent = 'Déverrouillage…';
+      try {
+        const key = await K.vaultKey($('#pin').value, v.salt, v.iter);
+        S = await K.decryptJSON(key, v);
+        vault = { key, salt: v.salt, iter: v.iter };
+        localStorage.removeItem(FAILS);
+        team = await K.teamKeys(S.teamCode);
+        const added = await mergeSeed();
+        if (added) persist();
+        startApp();
+      } catch (e) {
+        f.n++; if (f.n >= 5) f.until = Date.now() + 30000 * Math.pow(2, f.n - 5);
+        localStorage.setItem(FAILS, JSON.stringify(f));
+        err.textContent = 'Code incorrect' + (f.n >= 5 ? ' — attente imposée.' : '.');
+        btn.disabled = false; $('#pin').value = ''; $('#pin').focus();
+      }
+    };
+    const btn = h('button', { class: 'btn primary block', type: 'submit' }, 'Déverrouiller');
+    lockShell(
+      h('form', { onsubmit: (e) => { e.preventDefault(); go(btn); } }, secretInput('pin', 'Code de déverrouillage'), err, btn),
+      numpadToggle(),
+      h('button', { type: 'button', class: 'link danger', onclick: () => {
+        if (confirm('Effacer toutes les données de LeSacA_Urge sur cet appareil ?\nLe code d\'équipe sera nécessaire pour les récupérer (si la synchronisation est configurée).')) {
+          localStorage.removeItem(VAULT); localStorage.removeItem(FAILS); showSetup();
+        }
+      } }, 'Code oublié : réinitialiser cet appareil'));
+  }
+
+  function lock(reason) {
+    if (!S) return;
+    saveNow().finally(() => {
+      if (sync) sync.stop();
+      S = null; vault = null; team = null;
+      $('#app').replaceChildren(); $('#app').hidden = true;
+      showUnlock(reason);
+    });
+  }
+
+  /* ---------- Donnees ---------- */
+  const canEdit = () => !CFG.profilsActifs || (S && S.role === 'editeur');
+  const etabOf = (c) => S.etabs[c.etab] || null;
+  const contactsList = () => Object.values(S.contacts);
+  const internalIds = () => Object.values(S.etabs).filter(e => e.interne).map(e => e.id);
+  function allDocs() { return Object.assign({}, S.contacts, S.etabs, S.requests); }
+  function mapFor(id) { return id[0] === 'c' ? S.contacts : id[0] === 'e' ? S.etabs : id[0] === 'r' ? S.requests : null; }
+
+  function saveRecord(rec, quiet) {
+    rec.t = Date.now();
+    rec.auteur = S.prefs.nom || rec.auteur || '';
+    mapFor(rec.id)[rec.id] = rec;
+    delete S.tomb[rec.id];
+    persist(); if (sync) sync.push(rec.id);
+    if (!quiet) render();
+  }
+  function deleteRecord(id) {
+    const m = mapFor(id); if (!m) return;
+    delete m[id]; S.tomb[id] = Date.now();
+    persist(); if (sync) sync.pushDelete(id, S.tomb[id]);
+    render();
+  }
+
+  /* ---------- Synchronisation ---------- */
+  function startSync() {
+    if (!sync) {
+      sync = new window.LSUSync.SyncEngine({
+        getDocs: () => S ? allDocs() : {},
+        getTombs: () => S ? S.tomb : {},
+        apply: (id, rec) => { const m = mapFor(id); if (m && S) { m[id] = rec; } },
+        applyDelete: (id, t) => {
+          const m = S && mapFor(id); if (!m || !m[id]) { if (S) S.tomb[id] = Math.max(S.tomb[id] || 0, t); return false; }
+          delete m[id]; S.tomb[id] = t; return true;
+        },
+        onStatus: () => updateSyncPill(),
+        onChange: () => { persist(); render(); }
+      });
+    }
+    if (S.dbUrl && navigator.onLine) sync.start(S.dbUrl, team.key, team.room);
+    else { sync.stop(); updateSyncPill(); }
+  }
+  function updateSyncPill() {
+    const pill = $('#syncPill'); if (!pill) return;
+    const st = !S || !S.dbUrl ? 'local' : (!navigator.onLine ? 'offline' : sync ? sync.status : 'off');
+    const label = { local: 'Local', off: 'Local', connecting: 'Connexion…', online: 'À jour', offline: 'Hors ligne', error: 'Erreur' }[st] || st;
+    pill.dataset.state = st;
+    pill.querySelector('.label').textContent = label;
+    const st2 = $('#syncState'); if (st2) st2.textContent = label + (sync && sync.lastSync ? ' · dernière mise à jour ' + fmtDate(sync.lastSync) : '');
+  }
+  function updateNow() {
+    if (!S.dbUrl) { toast('Synchronisation non configurée (Réglages).'); return; }
+    if (!navigator.onLine) { toast('Pas de connexion Internet.'); return; }
+    sync.start(S.dbUrl, team.key, team.room); toast('Mise à jour…');
+  }
+
+  /* ---------- Application ---------- */
+  function startApp() {
+    $('#lock').hidden = true; $('#lock').replaceChildren();
+    const app = $('#app'); app.hidden = false;
+    app.replaceChildren(
+      h('header', { class: 'topbar' },
+        h('div', { class: 'brand' }, h('img', { src: 'icons/icon-64.png', alt: '', width: 34, height: 34 }),
+          h('div', {}, h('div', { class: 'brand-name' }, 'LeSacA', h('b', {}, '_Urge')), h('div', { class: 'brand-sub' }, 'Annuaire des urgences'))),
+        h('button', { id: 'syncPill', class: 'sync-pill', type: 'button', title: 'Mettre à jour', onclick: updateNow },
+          h('span', { class: 'dot' }), h('span', { class: 'label' }, 'Local')),
+        h('button', { class: 'icon-btn', type: 'button', title: 'Verrouiller', 'aria-label': 'Verrouiller', onclick: () => lock() }, icon('lock'))),
+      h('div', { class: 'searchbar' }, icon('search'),
+        h('input', { id: 'q', type: 'search', placeholder: 'Service, spécialité, numéro, mot-clé…', autocomplete: 'off', 'aria-label': 'Rechercher', value: ui.q,
+          oninput: (e) => { ui.q = e.target.value; renderView(); } })),
+      h('div', { id: 'view', class: 'view' }),
+      h('nav', { class: 'tabbar', 'aria-label': 'Sections' },
+        tabBtn('essentiels', 'star', 'Essentiels'), tabBtn('annuaire', 'book', 'Hôpital'),
+        tabBtn('exterieurs', 'globe', 'Extérieurs'), tabBtn('reglages', 'gear', 'Réglages')));
+    startSync();
+    render();
+  }
+  function tabBtn(id, ic, label) {
+    return h('button', { type: 'button', class: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, icon(ic), h('span', {}, label));
+  }
+
+  function render() {
+    if (!S || $('#app').hidden) return;
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+    const sb = $('.searchbar'); if (sb) sb.hidden = ui.tab === 'reglages';
+    renderView(); updateSyncPill();
+  }
+
+  function renderView() {
+    const v = $('#view'); if (!v) return;
+    let content;
+    if (ui.tab === 'reglages') content = viewSettings();
+    else if (ui.tab === 'exterieurs') content = viewExternal();
+    else if (ui.q.trim()) content = viewSearch();
+    else if (ui.tab === 'annuaire') content = viewInternal();
+    else content = viewEssentials();
+    v.replaceChildren(...[].concat(content));
+  }
+
+  function sortContacts(list) {
+    return list.sort((a, b) => (a.ordre ?? 1e9) - (b.ordre ?? 1e9) || Core.norm(a.service).localeCompare(Core.norm(b.service)));
+  }
+  function groupBy(list, keyFn) {
+    const m = new Map();
+    for (const c of list) { const k = keyFn(c); if (!m.has(k)) m.set(k, []); m.get(k).push(c); }
+    return m;
+  }
+
+  /* ---------- Vues ---------- */
+  function viewEssentials() {
+    const ints = internalIds();
+    const alerts = sortContacts(contactsList().filter(c => c.alerte));
+    const favs = S.prefs.favoris.map(id => S.contacts[id]).filter(Boolean);
+    const su = sortContacts(contactsList().filter(c => ints.includes(c.etab) && Core.norm(c.section) === 'structure des urgences' && !c.alerte));
+    return [
+      ...alerts.map(c => h('button', { class: 'alert-btn', type: 'button', onclick: () => numberSheet(c, c.numeros[0]) },
+        h('span', { class: 'alert-num' }, (c.numeros[0] || {}).n || ''), h('span', {}, c.service))),
+      favs.length ? section('Favoris', favs.map(c => contactRow(c))) : h('p', { class: 'hint' }, 'Astuce : touchez l\'étoile d\'un contact pour l\'ajouter aux favoris.'),
+      su.length ? section('Structure des urgences', su.map(c => contactRow(c))) : null,
+      canEdit() ? fab() : null
+    ];
+  }
+
+  function viewInternal() {
+    const ints = internalIds();
+    const list = sortContacts(contactsList().filter(c => ints.includes(c.etab)));
+    if (!list.length) return [empty('Aucun numéro interne. Ajoutez-en avec le bouton +, ou importez un fichier (Réglages).'), canEdit() ? fab() : null];
+    const groups = groupBy(list, c => c.section || 'Autres');
+    return [...[...groups].map(([sec, items]) => collapsible('int:' + sec, sec, items.length, items.map(c => contactRow(c)))), canEdit() ? fab() : null];
+  }
+
+  function viewSearch() {
+    const res = sortContacts(contactsList().filter(c => Core.matches(c, etabOf(c), ui.q)));
+    if (!res.length) return [empty('Aucun résultat pour « ' + ui.q + ' ».')];
+    const ints = internalIds();
+    const a = res.filter(c => ints.includes(c.etab)), b = res.filter(c => !ints.includes(c.etab));
+    return [
+      h('p', { class: 'count' }, res.length + ' résultat' + (res.length > 1 ? 's' : '')),
+      a.length ? section('Hôpital', a.map(c => contactRow(c, true))) : null,
+      b.length ? section('Extérieurs', b.map(c => contactRow(c, true))) : null
+    ];
+  }
+
+  function viewExternal() {
+    const exts = Object.values(S.etabs).filter(e => !e.interne).sort((a, b) => Core.norm(a.nom).localeCompare(Core.norm(b.nom)));
+    const extIds = exts.map(e => e.id);
+    const all = contactsList().filter(c => extIds.includes(c.etab));
+    // Filtres proposes : mots-cles indexes des contacts et des etablissements exterieurs
+    const freq = new Map();
+    const addKw = (kw) => { const k = Core.norm(kw); if (!k) return; const f = freq.get(k) || { label: kw, n: 0 }; f.n++; freq.set(k, f); };
+    all.forEach(c => Core.splitKeywords(c.index).forEach(addKw));
+    exts.forEach(e => Core.splitKeywords(e.index).forEach(addKw));
+    const chips = [...freq.entries()].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0]));
+    ui.chips = ui.chips.filter(k => freq.has(k));
+    if (ui.etabFilter && !S.etabs[ui.etabFilter]) ui.etabFilter = '';
+
+    const list = all.filter(c => (!ui.etabFilter || c.etab === ui.etabFilter)
+      && ui.chips.every(k => Core.hasKeyword(c, etabOf(c), k))
+      && Core.matches(c, etabOf(c), ui.q));
+    const shownEtabs = exts.filter(e => (!ui.etabFilter || e.id === ui.etabFilter)
+      && (list.some(c => c.etab === e.id) || (!ui.chips.length && !ui.q.trim() && (!ui.etabFilter || e.id === ui.etabFilter)) || (ui.chips.length && ui.chips.every(k => Core.splitKeywords(e.index).map(Core.norm).includes(k)))));
+
+    const filters = h('div', { class: 'filters' },
+      h('select', { class: 'etab-select', 'aria-label': 'Établissement', onchange: (e) => { ui.etabFilter = e.target.value; renderView(); } },
+        h('option', { value: '' }, 'Tous les établissements (' + exts.length + ')'),
+        exts.map(e => h('option', { value: e.id, selected: ui.etabFilter === e.id }, e.nom))),
+      chips.length ? h('div', { class: 'chips' }, chips.map(([k, f]) => h('button', { type: 'button', class: 'chip' + (ui.chips.includes(k) ? ' on' : ''),
+        onclick: () => { ui.chips = ui.chips.includes(k) ? ui.chips.filter(x => x !== k) : ui.chips.concat(k); renderView(); } }, f.label, h('span', { class: 'n' }, f.n)))) : null,
+      ui.chips.length ? h('button', { type: 'button', class: 'link', onclick: () => { ui.chips = []; renderView(); } }, 'Effacer les filtres') : null);
+
+    const body = shownEtabs.length ? shownEtabs.map(e => {
+      const items = sortContacts(list.filter(c => c.etab === e.id));
+      const groups = groupBy(items, c => c.service || '—');
+      return h('section', { class: 'etab' }, etabHeader(e),
+        items.length ? [...groups].map(([svc, cs]) => h('div', { class: 'svc' }, h('h4', {}, svc), cs.map(c => contactRow(c, false, true))))
+          : h('p', { class: 'hint' }, 'Aucun service enregistré pour cet établissement.'));
+    }) : [empty(exts.length ? 'Aucun contact ne correspond aux filtres.' : 'Aucun contact extérieur pour l\'instant. Ajoutez un établissement (bouton ci-dessous), puis ses services avec des mots-clés indexés (ex. « gériatrie »).')];
+
+    return [filters, ...body,
+      canEdit() ? h('div', { class: 'row-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => etabForm(null, false) }, icon('plus'), 'Établissement'),
+        exts.length ? h('button', { class: 'btn primary', type: 'button', onclick: () => contactForm(null, ui.etabFilter || exts[0].id) }, icon('plus'), 'Contact') : null) : null];
+  }
+
+  function etabHeader(e) {
+    const std = e.standard ? Core.parseNumbers(e.standard)[0] : null;
+    return h('div', { class: 'etab-head' },
+      h('div', { class: 'etab-title' }, h('h3', {}, e.nom),
+        canEdit() ? h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Modifier l\'établissement', onclick: () => etabForm(e) }, icon('edit')) : null),
+      std ? h('div', { class: 'etab-std' }, 'Standard ', numBtn({ id: e.id, etab: e.id, service: e.nom + ' (standard)', role: '', numeros: [std] }, std)) : null,
+      h('div', { class: 'etab-policy' + (e.appelMobile === false ? ' no' : '') }, e.appelMobile === false ? 'Appel depuis le téléphone désactivé' : 'Appel depuis le téléphone autorisé'),
+      e.commentaire ? h('p', { class: 'comment' }, e.commentaire) : null,
+      e.index ? h('p', { class: 'kw' }, Core.splitKeywords(e.index).join(' · ')) : null);
+  }
+
+  function section(title, kids) { return h('section', { class: 'block' }, h('h2', {}, title), kids); }
+  function collapsible(key, title, n, kids) {
+    const d = h('details', { class: 'block', open: !!ui.open[key] }, h('summary', {}, h('span', {}, title), h('span', { class: 'n' }, n)), kids);
+    d.addEventListener('toggle', () => { ui.open[key] = d.open; });
+    return d;
+  }
+  function empty(msg) { return h('p', { class: 'empty' }, msg); }
+  function fab() {
+    return h('button', { class: 'fab', type: 'button', 'aria-label': 'Ajouter un contact', onclick: () => contactForm(null, internalIds()[0]) }, icon('plus'));
+  }
+
+  function contactRow(c, showWhere, inEtab) {
+    const fav = S.prefs.favoris.includes(c.id);
+    const e = etabOf(c);
+    const roleLabel = Core.ROLES[c.role] || c.role;
+    const title = inEtab ? (roleLabel || 'Numéro') : c.service;
+    const sub = inEtab ? '' : [roleLabel, showWhere ? (e && !e.interne ? e.nom : c.section) : ''].filter(Boolean).join(' · ');
+    return h('div', { class: 'contact' + (c.alerte ? ' is-alert' : '') },
+      h('button', { class: 'star' + (fav ? ' on' : ''), type: 'button', 'aria-label': fav ? 'Retirer des favoris' : 'Ajouter aux favoris', 'aria-pressed': String(fav),
+        onclick: () => { S.prefs.favoris = fav ? S.prefs.favoris.filter(x => x !== c.id) : S.prefs.favoris.concat(c.id); persist(); renderView(); } }, icon('star')),
+      h('button', { class: 'who', type: 'button', onclick: () => detailSheet(c) },
+        h('span', { class: 'svc-name' }, title,
+          c.aVerifier ? h('span', { class: 'badge warn', title: 'Lecture incertaine ou numéro raturé sur la source' }, 'à vérifier') : null),
+        sub ? h('span', { class: 'sub' }, sub) : null,
+        c.commentaire ? h('span', { class: 'sub comment' }, c.commentaire) : null),
+      h('div', { class: 'nums' }, (c.numeros || []).map(n => numBtn(c, n))));
+  }
+
+  function numBtn(c, n) {
+    const full = Core.isFullNumber(n.n);
+    return h('button', { class: 'num' + (full ? ' full' : ''), type: 'button', title: n.note || '', onclick: (ev) => { ev.stopPropagation(); numberSheet(c, n); } },
+      Core.formatNumber(n.n), n.note ? h('small', {}, n.note) : null);
+  }
+
+  /* ---------- Feuilles d'action ---------- */
+  function sheet(title, ...content) {
+    closeSheet();
+    const close = () => closeSheet();
+    const back = h('div', { class: 'sheet-back', onclick: (e) => { if (e.target === back) close(); } },
+      h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('div', { class: 'sheet-head' }, h('h3', {}, title), h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Fermer', onclick: close }, icon('x'))),
+        h('div', { class: 'sheet-body' }, ...content)));
+    document.body.append(back);
+    document.body.classList.add('modal-open');
+    const f = back.querySelector('input, textarea, select, .btn'); if (f) setTimeout(() => f.focus(), 30);
+    return back;
+  }
+  function closeSheet() { document.querySelectorAll('.sheet-back').forEach(x => x.remove()); document.body.classList.remove('modal-open'); }
+
+  function numberSheet(c, n) {
+    if (!n) return;
+    const e = etabOf(c) || S.etabs[c.etab];
+    const plan = Core.dialPlan(n.n, e);
+    const internal = e && e.interne;
+    const mainEtab = Object.values(S.etabs).find(x => x.interne);
+    const deskPrefix = !internal && mainEtab && mainEtab.prefixeExterieur ? Core.digits(mainEtab.prefixeExterieur) : '';
+    let info;
+    if (plan) info = plan.via === 'sda' ? 'Composé depuis le téléphone : ' + Core.formatNumber(plan.tel) : null;
+    else if (e && e.appelMobile === false) info = 'Appel depuis le téléphone désactivé pour cet établissement.';
+    else if (!Core.isFullNumber(n.n)) info = 'Numéro court : à composer depuis un poste de l\'établissement. Pour l\'appeler depuis votre téléphone, renseignez la règle d\'appel de l\'établissement (Réglages > Établissements).';
+    const std = e && e.standard && !plan ? Core.parseNumbers(e.standard)[0] : null;
+    const stdPlan = std ? Core.dialPlan(std.n, Object.assign({}, e, { appelMobile: true })) : null;
+    sheet(c.service + (c.role ? ' — ' + (Core.ROLES[c.role] || c.role) : ''),
+      h('div', { class: 'big-num' }, Core.formatNumber(n.n)),
+      n.note ? h('p', { class: 'note' }, n.note) : null,
+      plan ? h('a', { class: 'btn call block', href: 'tel:' + plan.tel }, icon('phone'), 'Appeler') : null,
+      info ? h('p', { class: 'hint' }, info) : null,
+      stdPlan ? h('a', { class: 'btn block', href: 'tel:' + stdPlan.tel }, icon('phone'), 'Appeler le standard (' + Core.formatNumber(std.n) + ') et demander le ' + Core.formatNumber(n.n)) : null,
+      deskPrefix && Core.isFullNumber(n.n) ? h('p', { class: 'hint' }, 'Depuis un poste fixe de l\'hôpital : composer ' + deskPrefix + ' puis ' + Core.formatNumber(n.n) + '.') : null,
+      h('button', { class: 'btn block', type: 'button', onclick: () => copy(Core.digits(n.n)) }, icon('copy'), 'Copier le numéro'),
+      S.contacts[c.id] ? h('button', { class: 'btn ghost block', type: 'button', onclick: () => detailSheet(c) }, 'Détails de la fiche') : null);
+  }
+
+  function detailSheet(c) {
+    const e = etabOf(c);
+    sheet(c.service,
+      h('dl', { class: 'detail' },
+        h('dt', {}, 'Établissement'), h('dd', {}, e ? e.nom : '—'),
+        c.section ? [h('dt', {}, 'Section'), h('dd', {}, c.section)] : null,
+        c.role ? [h('dt', {}, 'Fonction'), h('dd', {}, Core.ROLES[c.role] ? Core.ROLES[c.role] + ' (' + c.role + ')' : c.role)] : null,
+        h('dt', {}, 'Numéros'), h('dd', { class: 'nums' }, (c.numeros || []).map(n => numBtn(c, n))),
+        c.index ? [h('dt', {}, 'Mots-clés (indexés)'), h('dd', {}, Core.splitKeywords(c.index).join(' · '))] : null,
+        c.commentaire ? [h('dt', {}, 'Commentaire (non indexé)'), h('dd', {}, c.commentaire)] : null,
+        c.aVerifier ? [h('dt', {}, 'Statut'), h('dd', {}, h('span', { class: 'badge warn' }, 'à vérifier'))] : null,
+        h('dt', {}, 'Mise à jour'), h('dd', {}, fmtDate(c.t) + (c.auteur ? ' · ' + c.auteur : ''))),
+      canEdit()
+        ? h('button', { class: 'btn primary block', type: 'button', onclick: () => contactForm(c) }, icon('edit'), 'Modifier')
+        : null,
+      h('button', { class: 'btn block', type: 'button', onclick: () => requestForm(c) }, icon('msg'), canEdit() ? 'Ajouter une remarque / demande' : 'Demander une mise à jour'));
+  }
+
+  /* ---------- Formulaires ---------- */
+  function field(label, input, help) {
+    return h('label', { class: 'field' }, h('span', {}, label), input, help ? h('small', {}, help) : null);
+  }
+  function datalist(id, values) { return h('datalist', { id }, [...new Set(values.filter(Boolean))].sort().map(v => h('option', { value: v }))); }
+
+  function contactForm(c, etabId) {
+    if (!canEdit()) return;
+    const isNew = !c;
+    c = c ? JSON.parse(JSON.stringify(c)) : { id: Core.uid('c_'), etab: etabId || internalIds()[0] || '', section: '', service: '', role: '', numeros: [], index: '', commentaire: '', aVerifier: false, alerte: false, ordre: Date.now() };
+    const etabs = Object.values(S.etabs).sort((a, b) => (b.interne - a.interne) || a.nom.localeCompare(b.nom));
+    if (!etabs.length) { toast('Créez d\'abord un établissement.'); etabForm(null, true); return; }
+    const f = {
+      etab: h('select', {}, etabs.map(e => h('option', { value: e.id, selected: e.id === c.etab }, e.nom + (e.interne ? ' (mon hôpital)' : '')))),
+      section: h('input', { value: c.section, list: 'dl-sec', placeholder: 'ex. Chirurgie (+2)' }),
+      service: h('input', { value: c.service, required: true, placeholder: 'ex. Orthopédie, Gériatrie…' }),
+      role: h('input', { value: c.role, list: 'dl-role', placeholder: 'MED, INT, SDS, AST, SEC…' }),
+      nums: h('textarea', { rows: 3, placeholder: '2086\n04 94 14 56 00 — astreinte nuit' }, Core.numbersToText(c.numeros)),
+      index: h('input', { value: c.index, placeholder: 'gériatrie, EHPAD, court séjour' }),
+      com: h('textarea', { rows: 2 }, c.commentaire),
+      verif: h('input', { type: 'checkbox', checked: c.aVerifier }),
+      alerte: h('input', { type: 'checkbox', checked: c.alerte })
+    };
+    const err = h('p', { class: 'err' });
+    sheet(isNew ? 'Nouveau contact' : 'Modifier le contact',
+      datalist('dl-sec', contactsList().map(x => x.section)), datalist('dl-role', Object.keys(Core.ROLES)),
+      field('Établissement', f.etab), field('Section / pôle', f.section), field('Service *', f.service), field('Fonction', f.role),
+      field('Numéros *', f.nums, 'Un numéro par ligne, suivi éventuellement d\'une note (« 2086 — nuit »).'),
+      field('Mots-clés indexés', f.index, 'Séparés par des virgules. Servent à la recherche et aux filtres, même s\'ils ne figurent pas dans le nom du service.'),
+      field('Commentaire non indexé', f.com, 'Affiché sur la fiche, ignoré par la recherche.'),
+      h('label', { class: 'check' }, f.verif, ' Numéro à vérifier'),
+      h('label', { class: 'check' }, f.alerte, ' Bouton d\'alerte rouge (onglet Essentiels)'),
+      err,
+      h('div', { class: 'row-actions' },
+        !isNew ? h('button', { class: 'btn danger', type: 'button', onclick: () => {
+          if (confirm('Supprimer « ' + c.service + ' » pour tous les utilisateurs ?')) { closeSheet(); deleteRecord(c.id); toast('Supprimé'); }
+        } }, 'Supprimer') : null,
+        h('button', { class: 'btn primary', type: 'button', onclick: () => {
+          const numeros = Core.parseNumbers(f.nums.value);
+          if (!f.service.value.trim()) { err.textContent = 'Le service est obligatoire.'; return; }
+          if (!numeros.length || numeros.some(n => !Core.digits(n.n))) { err.textContent = 'Saisissez au moins un numéro valide (un par ligne).'; return; }
+          Object.assign(c, { etab: f.etab.value, section: f.section.value.trim(), service: f.service.value.trim(), role: f.role.value.trim().toUpperCase(),
+            numeros, index: f.index.value.trim(), commentaire: f.com.value.trim(), aVerifier: f.verif.checked, alerte: f.alerte.checked });
+          closeSheet(); saveRecord(c); toast('Enregistré' + (S.dbUrl ? ' et partagé' : ''));
+        } }, 'Enregistrer')));
+  }
+
+  function etabForm(e, interne) {
+    if (!canEdit()) return;
+    const isNew = !e;
+    e = e ? JSON.parse(JSON.stringify(e)) : { id: Core.uid('e_'), nom: '', interne: !!interne, appelMobile: true, prefixeSDA: '', standard: '', prefixeExterieur: '', index: '', commentaire: '', ordre: Date.now() };
+    const f = {
+      nom: h('input', { value: e.nom, required: true }),
+      interne: h('input', { type: 'checkbox', checked: e.interne }),
+      standard: h('input', { value: e.standard, inputmode: 'tel', placeholder: '04 xx xx xx xx' }),
+      mobile: h('input', { type: 'checkbox', checked: e.appelMobile !== false }),
+      sda: h('input', { value: e.prefixeSDA, inputmode: 'numeric', placeholder: 'ex. 048316' }),
+      ext: h('input', { value: e.prefixeExterieur, inputmode: 'numeric', placeholder: 'ex. 0' }),
+      index: h('input', { value: e.index, placeholder: 'gériatrie, SSR, Toulon…' }),
+      com: h('textarea', { rows: 2 }, e.commentaire)
+    };
+    const err = h('p', { class: 'err' });
+    const n = contactsList().filter(c => c.etab === e.id).length;
+    sheet(isNew ? 'Nouvel établissement' : 'Établissement',
+      field('Nom *', f.nom),
+      h('label', { class: 'check' }, f.interne, ' Mon hôpital (numéros affichés dans l\'onglet Hôpital)'),
+      field('Standard', f.standard),
+      h('label', { class: 'check' }, f.mobile, ' Autoriser l\'appel depuis le téléphone'),
+      field('Préfixe d\'appel direct (SDA)', f.sda, 'Chiffres ajoutés devant un numéro court pour obtenir le numéro complet (10 chiffres) composé depuis un portable. À confirmer auprès du standard : tous les postes ne sont pas forcément joignables en direct.'),
+      f.interne.checked || e.interne ? field('Préfixe de ligne extérieure (postes fixes)', f.ext, 'Affiché comme rappel pour appeler un numéro extérieur depuis un poste de l\'hôpital.') : null,
+      field('Mots-clés indexés', f.index, 'Appliqués à tous les services de l\'établissement pour la recherche et les filtres.'),
+      field('Commentaire non indexé', f.com),
+      err,
+      h('div', { class: 'row-actions' },
+        !isNew ? h('button', { class: 'btn danger', type: 'button', onclick: () => {
+          if (!confirm('Supprimer « ' + e.nom + ' »' + (n ? ' et ses ' + n + ' contact(s)' : '') + ' pour tous les utilisateurs ?')) return;
+          closeSheet(); contactsList().filter(c => c.etab === e.id).forEach(c => deleteRecord(c.id)); deleteRecord(e.id); toast('Supprimé');
+        } }, 'Supprimer') : null,
+        h('button', { class: 'btn primary', type: 'button', onclick: () => {
+          if (!f.nom.value.trim()) { err.textContent = 'Le nom est obligatoire.'; return; }
+          const sda = Core.digits(f.sda.value);
+          if (sda && (sda.length < 4 || sda.length > 8)) { err.textContent = 'Préfixe SDA : 4 à 8 chiffres.'; return; }
+          Object.assign(e, { nom: f.nom.value.trim(), interne: f.interne.checked, standard: f.standard.value.trim(), appelMobile: f.mobile.checked,
+            prefixeSDA: sda, prefixeExterieur: Core.digits(f.ext.value), index: f.index.value.trim(), commentaire: f.com.value.trim() });
+          closeSheet(); saveRecord(e); toast('Établissement enregistré');
+        } }, 'Enregistrer')));
+  }
+
+  function requestForm(c) {
+    const ta = h('textarea', { rows: 4, placeholder: 'ex. Le numéro de l\'interne d\'ortho a changé : 2456' });
+    sheet('Demande de mise à jour',
+      h('p', { class: 'hint' }, 'Concerne : ' + (c ? c.service + (c.role ? ' — ' + c.role : '') : 'annuaire')),
+      field('Votre message', ta),
+      h('button', { class: 'btn primary block', type: 'button', onclick: () => {
+        if (!ta.value.trim()) return;
+        closeSheet();
+        saveRecord({ id: Core.uid('r_'), contactId: c ? c.id : '', resume: c ? c.service + (c.role ? ' — ' + c.role : '') : '', texte: ta.value.trim(), statut: 'ouverte' });
+        toast(S.dbUrl ? 'Demande envoyée aux éditeurs' : 'Demande enregistrée (synchronisation non configurée)');
+      } }, 'Envoyer'));
+  }
+
+  /* ---------- Reglages ---------- */
+  function viewSettings() {
+    const reqs = Object.values(S.requests).sort((a, b) => b.t - a.t);
+    const etabs = Object.values(S.etabs).sort((a, b) => (b.interne - a.interne) || a.nom.localeCompare(b.nom));
+    const dbIn = h('input', { value: S.dbUrl, placeholder: 'https://xxxx-default-rtdb.europe-west1.firebasedatabase.app', inputmode: 'url', autocomplete: 'off', spellcheck: 'false' });
+    const codeOut = h('code', { class: 'code' }, '••••-••••-••••-••••-••••');
+    return [
+      section('Mon profil',
+        field('Nom affiché', h('input', { value: S.prefs.nom, placeholder: 'ex. Dr Dupont', onchange: (e) => { S.prefs.nom = e.target.value.trim(); persist(); toast('Enregistré'); } }),
+          'Associé aux modifications et aux demandes que vous envoyez.'),
+        h('p', { class: 'hint' }, 'Droits : ' + (CFG.profilsActifs ? (S.role === 'editeur' ? 'éditeur' : 'lecture seule') : 'tous les droits (profils non activés)'))),
+
+      section('Sécurité',
+        field('Verrouillage automatique', h('select', { onchange: (e) => { S.prefs.autoLock = +e.target.value; persist(); } },
+          [1, 2, 5, 15, 30, 60, 240].map(m => h('option', { value: m, selected: S.prefs.autoLock === m }, m < 60 ? m + ' min' : (m / 60) + ' h')))),
+        h('div', { class: 'row-actions' },
+          h('button', { class: 'btn', type: 'button', onclick: changePin }, 'Changer le code'),
+          h('button', { class: 'btn', type: 'button', onclick: () => lock() }, icon('lock'), 'Verrouiller'))),
+
+      section('Synchronisation',
+        h('p', {}, 'État : ', h('b', { id: 'syncState' }, '')),
+        h('button', { class: 'btn primary block', type: 'button', onclick: updateNow }, icon('refresh'), 'Mettre à jour maintenant'),
+        canEdit() ? [
+          field('Base Firebase (Realtime Database)', dbIn, 'Les fiches y sont stockées chiffrées (AES-256) : le serveur ne peut pas les lire.'),
+          h('button', { class: 'btn block', type: 'button', onclick: () => {
+            const v = dbIn.value.trim().replace(/\/+$/, '');
+            if (v && !/^https:\/\/[a-z0-9.-]+\.(firebasedatabase\.app|firebaseio\.com)$/i.test(v)) { toast('Adresse Firebase invalide'); return; }
+            S.dbUrl = v; persist(); startSync(); toast(v ? 'Synchronisation activée' : 'Synchronisation désactivée');
+          } }, 'Enregistrer l\'adresse'),
+          h('div', { class: 'code-row' }, h('span', {}, 'Code d\'équipe : '), codeOut,
+            h('button', { class: 'link', type: 'button', onclick: (e) => { const shown = codeOut.textContent.includes('•'); codeOut.textContent = shown ? S.teamCode : '••••-••••-••••-••••-••••'; e.target.textContent = shown ? 'Masquer' : 'Afficher'; } }, 'Afficher'),
+            h('button', { class: 'link', type: 'button', onclick: () => copy(S.teamCode) }, 'Copier')),
+          h('p', { class: 'hint' }, 'Ce code donne accès à l\'annuaire : ne le transmettez qu\'aux personnes autorisées, de vive voix ou par messagerie sécurisée.')
+        ] : null),
+
+      canEdit() ? section('Établissements',
+        etabs.map(e => h('button', { class: 'list-btn', type: 'button', onclick: () => etabForm(e) },
+          h('span', {}, e.nom), h('small', {}, (e.interne ? 'Mon hôpital · ' : '') + (e.appelMobile === false ? 'appel téléphone désactivé' : e.prefixeSDA ? 'SDA ' + e.prefixeSDA : 'pas de règle SDA')))),
+        h('button', { class: 'btn', type: 'button', onclick: () => etabForm(null, false) }, icon('plus'), 'Ajouter un établissement')) : null,
+
+      section('Demandes de mise à jour' + (reqs.length ? ' (' + reqs.length + ')' : ''),
+        reqs.length ? reqs.map(r => h('div', { class: 'req' },
+          h('div', { class: 'req-head' }, h('b', {}, r.resume || 'Général'), h('small', {}, fmtDate(r.t) + (r.auteur ? ' · ' + r.auteur : ''))),
+          h('p', {}, r.texte),
+          h('div', { class: 'row-actions' },
+            canEdit() && r.contactId && S.contacts[r.contactId] ? h('button', { class: 'btn sm', type: 'button', onclick: () => contactForm(S.contacts[r.contactId]) }, 'Ouvrir la fiche') : null,
+            canEdit() ? h('button', { class: 'btn sm', type: 'button', onclick: () => { deleteRecord(r.id); toast('Demande clôturée'); } }, 'Traitée') : null)))
+          : h('p', { class: 'hint' }, 'Aucune demande.'),
+        h('button', { class: 'btn', type: 'button', onclick: () => requestForm(null) }, icon('msg'), 'Nouvelle demande')),
+
+      canEdit() ? section('Import / export',
+        h('p', { class: 'hint' }, 'CSV (séparateur ; ou ,) avec les colonnes : ' + Core.CSV_COLS.join(' ; ') + '. « type » = interne ou externe ; plusieurs numéros séparés par « / ».'),
+        h('div', { class: 'row-actions' },
+          h('label', { class: 'btn' }, 'Importer CSV', h('input', { type: 'file', accept: '.csv,text/csv', class: 'sr-only', onchange: (e) => importCSV(e.target) })),
+          h('button', { class: 'btn', type: 'button', onclick: exportCSV }, 'Exporter CSV'),
+          h('button', { class: 'btn', type: 'button', onclick: exportModel }, 'Modèle CSV')),
+        h('p', { class: 'hint warn-text' }, 'Les fichiers exportés ne sont pas chiffrés : supprimez-les après usage.')) : null,
+
+      section('Profils utilisateurs',
+        h('p', {}, 'Deux profils sont prévus : ', h('b', {}, 'éditeur'), ' (modifie l\'annuaire) et ', h('b', {}, 'lecture seule'),
+          ' (consulte, met à jour sa copie locale et envoie des demandes de mise à jour).'),
+        h('p', { class: 'hint' }, CFG.profilsActifs ? 'Profils activés.' : 'Non activés pour le moment : vous disposez de tous les droits.')),
+
+      section('À propos',
+        h('p', {}, 'LeSacA_Urge v' + (CFG.version || '') + ' · ' + contactsList().length + ' contacts · ' + etabs.length + ' établissement(s)'),
+        h('p', { class: 'hint' }, 'Données chiffrées sur l\'appareil (AES-256, code de déverrouillage) et pendant la synchronisation (code d\'équipe). Fonctionne hors ligne.'),
+        h('p', { class: 'copyright' }, '©2026 LESACA Julien · Tous droits réservés'),
+        h('button', { class: 'btn danger', type: 'button', onclick: () => {
+          if (confirm('Effacer toutes les données de LeSacA_Urge sur cet appareil ?')) {
+            if (sync) sync.stop(); localStorage.removeItem(VAULT); S = null; vault = null; team = null; $('#app').replaceChildren(); showSetup();
+          }
+        } }, 'Effacer cet appareil'))
+    ];
+  }
+
+  function changePin() {
+    const err = h('p', { class: 'err' });
+    sheet('Changer le code de déverrouillage',
+      secretInput('pinOld', 'Code actuel'), secretInput('pinNew1', 'Nouveau code', 'new-password'), secretInput('pinNew2', 'Confirmer', 'new-password'), err,
+      h('button', { class: 'btn primary block', type: 'button', onclick: async (ev) => {
+        const v = readVault();
+        try { await K.decryptJSON(await K.vaultKey($('#pinOld').value, v.salt, v.iter), v); }
+        catch (e) { err.textContent = 'Code actuel incorrect.'; return; }
+        const a = $('#pinNew1').value;
+        if (a.length < 6) { err.textContent = '6 caractères minimum.'; return; }
+        if (a !== $('#pinNew2').value) { err.textContent = 'Les deux saisies diffèrent.'; return; }
+        ev.target.disabled = true;
+        const salt = K.newSalt();
+        vault = { key: await K.vaultKey(a, salt, K.VAULT_ITER), salt, iter: K.VAULT_ITER };
+        await saveNow(); closeSheet(); toast('Code modifié');
+      } }, 'Modifier'));
+  }
+
+  function download(name, text, type) {
+    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+    document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function exportCSV() { download('LeSacA_Urge-annuaire.csv', Core.toCSV(sortContacts(contactsList()), S.etabs), 'text/csv;charset=utf-8'); }
+  function exportModel() {
+    download('LeSacA_Urge-modele.csv', '﻿' + Core.CSV_COLS.join(';') + '\r\nexterne;Centre hospitalier X;;Court séjour gériatrique;MED;04 00 00 00 00 / 04 00 00 00 01 (nuit);gériatrie, personne âgée;Exemple à remplacer\r\n', 'text/csv;charset=utf-8');
+  }
+  async function importCSV(input) {
+    const file = input.files && input.files[0]; input.value = '';
+    if (!file) return;
+    let rows;
+    try { rows = Core.parseCSV(await file.text()); } catch (e) { toast(e.message, 4000); return; }
+    if (!rows.length) { toast('Fichier vide.'); return; }
+    if (!confirm(rows.length + ' ligne(s) à importer. Les contacts identiques (même établissement, service, fonction) seront mis à jour. Continuer ?')) return;
+    let added = 0, updated = 0;
+    const byName = new Map(Object.values(S.etabs).map(e => [Core.norm(e.nom), e]));
+    for (const r of rows) {
+      if (!r.service || !Core.digits(r.numeros)) continue;
+      const interne = Core.norm(r.type).startsWith('int');
+      let e = r.etablissement ? byName.get(Core.norm(r.etablissement)) : (interne ? Object.values(S.etabs).find(x => x.interne) : null);
+      if (!e) {
+        e = { id: Core.uid('e_'), nom: r.etablissement || (interne ? 'Mon hôpital' : 'Établissement'), interne, appelMobile: true, prefixeSDA: '', standard: '', prefixeExterieur: '', index: '', commentaire: '', ordre: Date.now() };
+        saveRecord(e, true); byName.set(Core.norm(e.nom), e);
+      }
+      const numeros = Core.parseNumbers(r.numeros);
+      const same = contactsList().find(c => c.etab === e.id && Core.norm(c.service) === Core.norm(r.service) && Core.norm(c.role) === Core.norm(r.role));
+      const rec = Object.assign(same ? JSON.parse(JSON.stringify(same)) : { id: Core.uid('c_'), ordre: Date.now() + added, aVerifier: false, alerte: false },
+        { etab: e.id, section: r.section, service: r.service, role: r.role.toUpperCase(), numeros, index: r.index, commentaire: r.commentaire });
+      saveRecord(rec, true); same ? updated++ : added++;
+    }
+    render(); toast(added + ' ajouté(s), ' + updated + ' mis à jour', 3500);
+  }
+
+  /* ---------- Verrouillage automatique ---------- */
+  ['pointerdown', 'keydown', 'scroll'].forEach(ev => document.addEventListener(ev, () => { lastActivity = Date.now(); }, { passive: true }));
+  setInterval(() => { if (S && Date.now() - lastActivity > S.prefs.autoLock * 60000) lock('Verrouillé après inactivité.'); }, 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); if (S) saveNow(); }
+    else if (S && hiddenAt && Date.now() - hiddenAt > S.prefs.autoLock * 60000) lock('Verrouillé.');
+    else if (S && sync && S.dbUrl && navigator.onLine && !sync.active) startSync();
+  });
+  window.addEventListener('online', () => { if (S) startSync(); });
+  window.addEventListener('offline', () => updateSyncPill());
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  if (readVault()) showUnlock(); else showSetup();
+})();

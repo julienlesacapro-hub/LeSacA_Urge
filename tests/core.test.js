@@ -1,0 +1,54 @@
+/* Tests sans dependance : node tests/core.test.js */
+'use strict';
+const assert = require('assert');
+const C = require('../js/core.js');
+const K = require('../js/crypto.js');
+let n = 0; const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; }, e => { console.error('ECHEC', name, e); process.exitCode = 1; });
+
+(async () => {
+  await t('norm retire accents et casse', () => assert.strictEqual(C.norm('Gériatrie / SSR'), 'geriatrie ssr'));
+  const etab = { nom: 'CH Exemple', index: 'Toulon' };
+  const c = { service: 'Court séjour', role: 'MED', section: '', index: 'gériatrie, personne âgée', commentaire: 'secret non indexé', numeros: [{ n: '04 94 00 00 00', note: '' }] };
+  await t('recherche par mot-clé indexé', () => assert.ok(C.matches(c, etab, 'geriatrie')));
+  await t('recherche par mot-clé de l\'établissement', () => assert.ok(C.matches(c, etab, 'toulon')));
+  await t('commentaire non indexé ignoré', () => assert.ok(!C.matches(c, etab, 'secret')));
+  await t('recherche par numéro partiel', () => assert.ok(C.matches(c, etab, '0494')));
+  await t('recherche ET', () => { assert.ok(C.matches(c, etab, 'ger medecin')); assert.ok(!C.matches(c, etab, 'ger pediatrie')); });
+  await t('filtre mot-clé exact', () => { assert.ok(C.hasKeyword(c, etab, 'Geriatrie')); assert.ok(!C.hasKeyword(c, etab, 'geri')); });
+
+  await t('numéro complet appelable', () => assert.deepStrictEqual(C.dialPlan('04 94 14 56 00', { appelMobile: true }), { tel: '0494145600', via: 'direct' }));
+  await t('numéro court sans règle : non appelable', () => assert.strictEqual(C.dialPlan('2086', { appelMobile: true, prefixeSDA: '' }), null));
+  await t('numéro court + SDA', () => assert.deepStrictEqual(C.dialPlan('2724', { appelMobile: true, prefixeSDA: '048316' }), { tel: '0483162724', via: 'sda' }));
+  await t('SDA de longueur incohérente refusé', () => assert.strictEqual(C.dialPlan('11', { appelMobile: true, prefixeSDA: '048316' }), null));
+  await t('appel désactivé', () => assert.strictEqual(C.dialPlan('0494145600', { appelMobile: false }), null));
+
+  await t('parseNumbers', () => assert.deepStrictEqual(C.parseNumbers('2086\n04 94 14 56 00 — GHT\n3711 / 06 22 91 65 39'),
+    [{ n: '2086', note: '' }, { n: '04 94 14 56 00', note: 'GHT' }, { n: '3711', note: '' }, { n: '06 22 91 65 39', note: '' }]));
+  await t('CSV aller-retour', () => {
+    const csv = C.toCSV([Object.assign({ etab: 'e1' }, c)], { e1: { nom: 'CH; "X"', interne: false } });
+    const rows = C.parseCSV(csv);
+    assert.strictEqual(rows[0].etablissement, 'CH; "X"');
+    assert.strictEqual(rows[0].type, 'externe');
+    assert.strictEqual(rows[0].index, 'gériatrie, personne âgée');
+  });
+  await t('CSV séparateur virgule', () => assert.strictEqual(C.parseCSV('service,numeros\nOrtho,2180')[0].numeros, '2180'));
+
+  await t('chiffrement aller-retour et mauvais code refusé', async () => {
+    const code = K.generateCode();
+    assert.ok(K.isValidCode(code));
+    const a = await K.teamKeys(code);
+    const node = await K.encryptJSON(a.key, { x: 1 });
+    assert.deepStrictEqual(await K.decryptJSON(a.key, node), { x: 1 });
+    const b = await K.teamKeys(K.generateCode());
+    await assert.rejects(K.decryptJSON(b.key, node));
+    assert.match(a.room, /^[0-9a-f]{32}$/);
+  });
+  await t('annuaire intégré lisible avec le code d\'équipe (si LSU_CODE fourni)', async () => {
+    if (!process.env.LSU_CODE) return;
+    global.window = {}; require('../js/seed.enc.js');
+    const { key } = await K.teamKeys(process.env.LSU_CODE);
+    const seed = await K.decryptJSON(key, global.window.LSU_SEED);
+    assert.ok(Object.keys(seed.contacts).length > 100);
+  });
+  console.log(n + ' tests réussis');
+})();

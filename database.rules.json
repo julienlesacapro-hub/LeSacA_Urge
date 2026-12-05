@@ -1,0 +1,24 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "lsu": {
+      "$room": {
+        ".read": "$room.matches(/^[0-9a-f]{32}$/)",
+        ".write": "$room.matches(/^[0-9a-f]{32}$/)",
+        "d": {
+          "$id": {
+            "v": {
+              ".validate": "newData.hasChildren(['t', 'iv', 'ct']) && newData.child('t').isNumber() && newData.child('iv').isString() && newData.child('ct').isString() && newData.child('ct').val().length < 100000"
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "x": {
+          "$id": { ".validate": "newData.isNumber()" }
+        },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}

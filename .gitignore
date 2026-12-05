@@ -1,0 +1,5 @@
+# Ne jamais commiter l'annuaire en clair ni de code d'equipe
+seed.json
+*.seed.json
+TEAM_CODE*
+node_modules/
