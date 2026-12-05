@@ -1,7 +1,7 @@
 /* LeSacA_Urge - configuration
    ©2026 LESACA Julien - Tous droits reserves. */
 window.LSU_CONFIG = {
-  version: '1.1.0',
+  version: '1.2.0',
   // Adresse de la base Firebase Realtime Database (pre-remplie sur tous les appareils).
   // Laisser vide pour fonctionner en local uniquement ; modifiable dans Reglages.
   firebaseDatabaseUrl: '',
@@ -11,6 +11,9 @@ window.LSU_CONFIG = {
   profilsActifs: false,
   // Verrouillage automatique par defaut (minutes d'inactivite ou d'application en arriere-plan)
   autoLockMinutes: 5,
+  // Deverrouillage biometrique (visage / empreinte du telephone, via une cle d'acces WebAuthn + PRF).
+  // Propose a l'utilisateur, active seulement apres son autorisation explicite et la saisie de son code.
+  biometrie: true,
   // Numeros d'urgence internes, affiches en anglais en haut de tous les ecrans (y compris verrouille).
   // Non joignables depuis un telephone exterieur.
   urgences: [

@@ -67,7 +67,25 @@
   }
   function newSalt() { return b64(C.getRandomValues(new Uint8Array(16))); }
 
-  const api = { b64, unb64, normalizeCode, formatCode, isValidCode, generateCode, teamKeys,
+  /* ---- Cle de donnees (DEK) du coffre, enveloppee par le code et/ou la biometrie ---- */
+  function randomBytes(n) { return C.getRandomValues(new Uint8Array(n)); }
+  function importRaw(bytes) { return C.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']); }
+  async function encryptBytes(key, bytes) {
+    const iv = randomBytes(12);
+    const ct = await C.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+    return { iv: b64(iv), ct: b64(ct) };
+  }
+  async function decryptBytes(key, node) {
+    return new Uint8Array(await C.subtle.decrypt({ name: 'AES-GCM', iv: unb64(node.iv) }, key, unb64(node.ct)));
+  }
+  // Cle d'enveloppe derivee du secret PRF de la cle d'acces (WebAuthn), via HKDF-SHA256
+  async function prfWrapKey(prfOutput) {
+    const base = await C.subtle.importKey('raw', prfOutput, 'HKDF', false, ['deriveKey']);
+    return C.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode('LeSacA_Urge|biometrie|v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+
+  const api = { randomBytes, importRaw, encryptBytes, decryptBytes, prfWrapKey, b64, unb64, normalizeCode, formatCode, isValidCode, generateCode, teamKeys,
     encryptJSON, decryptJSON, vaultKey, newSalt, VAULT_ITER };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LSUCrypto = api;
