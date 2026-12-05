@@ -231,3 +231,11 @@ section.block > :not(h2):not(.contact):not(.req) { margin-left: 14px; margin-rig
 .spec-chips { margin: 0 14px 14px; }
 .spec-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 12px; }
 .spec-pick .check { margin: 6px 0; font-size: 14px; }
+
+/* ---- v1.2 : biometrie ---- */
+.btn.bio { background: var(--ok); border-color: var(--ok); color: #fff; min-height: 56px; font-size: 17px; }
+.btn.bio svg { width: 26px; height: 26px; }
+.or { text-align: center !important; color: var(--ink-2); font-size: 13px; margin: 6px 0 0; }
+.bio-box { margin: 8px 14px 4px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.bio-box .hint { margin: 4px 0 8px; }
+.sheet-body ul.hint { padding-left: 18px; }

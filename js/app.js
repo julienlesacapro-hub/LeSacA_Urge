@@ -52,7 +52,8 @@
     x: 'M6 6l12 12M18 6 6 18',
     refresh: 'M20 11a8 8 0 0 0-14.3-4.6L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.6L20 16M20 20v-4h-4',
     msg: 'M4 5h16v11H9l-5 4z',
-    alert: 'M12 3 2 20h20zM12 10v5M12 17.5v.5'
+    alert: 'M12 3 2 20h20zM12 10v5M12 17.5v.5',
+    finger: 'M7.5 4.5A8 8 0 0 1 20 11v2M4 9a8 8 0 0 1 1.2-2.6M4 13v-2M8 20c1-1.7 1.5-3.8 1.5-6v-3a2.5 2.5 0 0 1 5 0v1M12 11v3c0 2.7-.7 5.2-2 7.3M17 14c0 2.4-.4 4.6-1.2 6.6M14.5 14v.5'
   };
   function icon(name, cls) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -81,7 +82,96 @@
   async function saveNow() {
     if (!S || !vault) return;
     const node = await K.encryptJSON(vault.key, S);
-    localStorage.setItem(VAULT, JSON.stringify({ v: 1, salt: vault.salt, iter: vault.iter, iv: node.iv, ct: node.ct }));
+    localStorage.setItem(VAULT, JSON.stringify({ v: 2, salt: vault.salt, iter: vault.iter, wp: vault.wp, bio: vault.bio || null, iv: node.iv, ct: node.ct }));
+  }
+  /* Coffre v2 : donnees chiffrees par une cle aleatoire (DEK), elle-meme enveloppee
+     par la cle du code (wp) et, si l'utilisateur l'a autorise, par la biometrie (bio). */
+  async function newVault(pin) {
+    const raw = K.randomBytes(32);
+    const salt = K.newSalt();
+    const pinKey = await K.vaultKey(pin, salt, K.VAULT_ITER);
+    const v = { key: await K.importRaw(raw), salt, iter: K.VAULT_ITER, wp: await K.encryptBytes(pinKey, raw), bio: null };
+    raw.fill(0);
+    return v;
+  }
+  // Ouvre le coffre stocke avec le code ; migre un coffre v1 (cle = code) vers v2
+  async function openWithPin(pin, v) {
+    const pinKey = await K.vaultKey(pin, v.salt, v.iter);
+    if (v.wp) {
+      const raw = await K.decryptBytes(pinKey, v.wp);
+      const key = await K.importRaw(raw); raw.fill(0);
+      return { state: await K.decryptJSON(key, v), vault: { key, salt: v.salt, iter: v.iter, wp: v.wp, bio: v.bio || null }, migrated: false };
+    }
+    const state = await K.decryptJSON(pinKey, v);
+    const raw = K.randomBytes(32);
+    const nv = { key: await K.importRaw(raw), salt: v.salt, iter: v.iter, wp: await K.encryptBytes(pinKey, raw), bio: null };
+    raw.fill(0);
+    return { state, vault: nv, migrated: true };
+  }
+  async function finishUnlock(migrated) {
+    localStorage.removeItem(FAILS);
+    team = await K.teamKeys(S.teamCode);
+    const added = await mergeSeed();
+    if (migrated) await saveNow(); else if (added) persist();
+    startApp();
+  }
+
+  /* ---------- Biometrie (WebAuthn + extension PRF) ----------
+     La cle d'acces (passkey) creee sur le telephone fournit, apres verification
+     biometrique par le systeme, un secret (PRF) qui deverrouille la cle des donnees.
+     Rien de biometrique n'est lu ni stocke par l'application. */
+  const BIO_OK = CFG.biometrie !== false && typeof window.PublicKeyCredential === 'function' && window.isSecureContext;
+  async function bioAvailable() {
+    if (!BIO_OK) return false;
+    try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch (e) { return false; }
+  }
+  async function bioSecret(bio) {
+    const cred = await navigator.credentials.get({ publicKey: {
+      challenge: K.randomBytes(32), timeout: 60000, userVerification: 'required',
+      allowCredentials: [{ type: 'public-key', id: K.unb64(bio.id) }],
+      extensions: { prf: { eval: { first: K.unb64(bio.prfSalt) } } } } });
+    const r = cred && cred.getClientExtensionResults().prf;
+    if (!r || !r.results || !r.results.first) throw new Error('PRF');
+    return new Uint8Array(r.results.first);
+  }
+  async function enableBio(pin) {
+    const v = readVault();
+    const pinKey = await K.vaultKey(pin, v.salt, v.iter);
+    let raw;
+    try { raw = await K.decryptBytes(pinKey, v.wp); } catch (e) { throw new Error('Code incorrect.'); }
+    const prfSalt = K.randomBytes(32);
+    const cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: 'LeSacA_Urge' },
+      user: { id: K.randomBytes(16), name: 'LeSacA_Urge', displayName: 'LeSacA_Urge (déverrouillage)' },
+      challenge: K.randomBytes(32), timeout: 60000,
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+      extensions: { prf: { eval: { first: prfSalt } } } } });
+    const ext = cred.getClientExtensionResults().prf;
+    if (!ext || ext.enabled === false) throw new Error('Ce téléphone ou ce navigateur ne permet pas encore le déverrouillage biométrique sécurisé (extension PRF).');
+    const bio = { id: K.b64(cred.rawId), prfSalt: K.b64(prfSalt), t: Date.now() };
+    // Certains systemes ne renvoient le secret qu'a l'authentification : seconde demande dans ce cas
+    const out = ext.results && ext.results.first ? new Uint8Array(ext.results.first) : await bioSecret(bio);
+    Object.assign(bio, await K.encryptBytes(await K.prfWrapKey(out), raw));
+    raw.fill(0); out.fill(0);
+    vault.bio = bio;
+    await saveNow();
+  }
+  async function unlockWithBio(err) {
+    const v = readVault();
+    if (!v || !v.bio) return;
+    err.textContent = 'Vérification biométrique…';
+    try {
+      const out = await bioSecret(v.bio);
+      const raw = await K.decryptBytes(await K.prfWrapKey(out), v.bio);
+      out.fill(0);
+      const key = await K.importRaw(raw); raw.fill(0);
+      S = await K.decryptJSON(key, v);
+      vault = { key, salt: v.salt, iter: v.iter, wp: v.wp, bio: v.bio };
+      await finishUnlock(false);
+    } catch (e) {
+      err.textContent = e && e.name === 'NotAllowedError' ? 'Biométrie annulée ou refusée : utilisez votre code.' : 'Biométrie indisponible : utilisez votre code.';
+    }
   }
   function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveNow().catch(() => toast('Enregistrement impossible')), 250); }
 
@@ -126,7 +216,7 @@
       ...content,
       h('p', { class: 'copyright' }, '©2026 LESACA Julien · Tous droits réservés')));
     lock.hidden = false; $('#app').hidden = true;
-    const f = lock.querySelector('input'); if (f) setTimeout(() => f.focus(), 50);
+    const f = lock.querySelector('.btn.bio') || lock.querySelector('input'); if (f) setTimeout(() => f.focus(), 50);
   }
 
   function secretInput(id, label, auto) {
@@ -183,13 +273,13 @@
         if (a.length < 6) { err.textContent = '6 caractères minimum.'; return; }
         if (a !== b) { err.textContent = 'Les deux saisies diffèrent.'; return; }
         e.target.disabled = true; err.textContent = 'Chiffrement…';
-        const salt = K.newSalt();
-        vault = { key: await K.vaultKey(a, salt, K.VAULT_ITER), salt, iter: K.VAULT_ITER };
+        vault = await newVault(a);
         S = emptyState(code);
         team = await K.teamKeys(S.teamCode);
         await mergeSeed();
         await saveNow();
         startApp();
+        if (await bioAvailable()) setTimeout(() => bioSheet(true), 400);
       } }, 'Créer et ouvrir'));
   }
 
@@ -200,16 +290,12 @@
       if (Date.now() < f.until) { err.textContent = 'Trop d\'essais. Réessayez dans ' + Math.ceil((f.until - Date.now()) / 1000) + ' s.'; return; }
       const v = readVault();
       btn.disabled = true; err.textContent = 'Déverrouillage…';
-      try {
-        const key = await K.vaultKey($('#pin').value, v.salt, v.iter);
-        S = await K.decryptJSON(key, v);
-        vault = { key, salt: v.salt, iter: v.iter };
-        localStorage.removeItem(FAILS);
-        team = await K.teamKeys(S.teamCode);
-        const added = await mergeSeed();
-        if (added) persist();
-        startApp();
-      } catch (e) {
+      let opened;
+      try { opened = await openWithPin($('#pin').value, v); } catch (e) { opened = null; }
+      if (opened) {
+        S = opened.state; vault = opened.vault;
+        await finishUnlock(opened.migrated);
+      } else {
         f.n++; if (f.n >= 5) f.until = Date.now() + 30000 * Math.pow(2, f.n - 5);
         localStorage.setItem(FAILS, JSON.stringify(f));
         err.textContent = 'Code incorrect' + (f.n >= 5 ? ' — attente imposée.' : '.');
@@ -217,7 +303,13 @@
       }
     };
     const btn = h('button', { class: 'btn primary block', type: 'submit' }, 'Déverrouiller');
+    const v0 = readVault();
+    const bioBtn = v0 && v0.bio && BIO_OK
+      ? h('button', { type: 'button', class: 'btn bio block', onclick: () => unlockWithBio(err) }, icon('finger'), 'Déverrouiller par biométrie')
+      : null;
     lockShell(
+      bioBtn,
+      bioBtn ? h('p', { class: 'or' }, 'ou avec votre code') : null,
       h('form', { onsubmit: (e) => { e.preventDefault(); go(btn); } }, secretInput('pin', 'Code de déverrouillage'), err, btn),
       numpadToggle(),
       h('button', { type: 'button', class: 'link danger', onclick: () => {
@@ -510,7 +602,7 @@
       e.index ? h('p', { class: 'kw' }, Core.splitKeywords(e.index).join(' · ')) : null);
   }
 
-  function section(title, kids) { return h('section', { class: 'block' }, h('h2', {}, title), kids); }
+  function section(title, ...kids) { return h('section', { class: 'block' }, h('h2', {}, title), kids); }
   function collapsible(key, title, n, kids) {
     const d = h('details', { class: 'block', open: !!ui.open[key] }, h('summary', {}, h('span', {}, title), h('span', { class: 'n' }, n)), kids);
     d.addEventListener('toggle', () => { ui.open[key] = d.open; });
@@ -743,6 +835,7 @@
       section('Sécurité',
         field('Verrouillage automatique', h('select', { onchange: (e) => { S.prefs.autoLock = +e.target.value; persist(); } },
           [1, 2, 5, 15, 30, 60, 240].map(m => h('option', { value: m, selected: S.prefs.autoLock === m }, m < 60 ? m + ' min' : (m / 60) + ' h')))),
+        bioSettings(),
         h('div', { class: 'row-actions' },
           h('button', { class: 'btn', type: 'button', onclick: changePin }, 'Changer le code'),
           h('button', { class: 'btn', type: 'button', onclick: () => lock() }, icon('lock'), 'Verrouiller'))),
@@ -803,20 +896,61 @@
     ];
   }
 
+  function bioSettings() {
+    const box = h('div', { class: 'bio-box' }, h('b', {}, 'Déverrouillage biométrique'), h('p', { class: 'hint' }, 'Vérification…'));
+    bioAvailable().then(ok => {
+      const on = !!(vault && vault.bio);
+      box.replaceChildren(
+        h('b', {}, 'Déverrouillage biométrique (visage / empreinte)'),
+        h('p', { class: 'hint' }, on ? 'Activé sur ce téléphone.' : ok ? 'Désactivé. Le code reste toujours utilisable.' : 'Non disponible sur ce téléphone ou ce navigateur.'),
+        on ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+          if (!confirm('Désactiver le déverrouillage biométrique sur ce téléphone ?')) return;
+          vault.bio = null; await saveNow(); renderView();
+          toast('Désactivé. Vous pouvez supprimer la clé d\'accès « LeSacA_Urge » dans les réglages du téléphone.', 5000);
+        } }, 'Désactiver') : ok ? h('button', { class: 'btn primary', type: 'button', onclick: () => bioSheet(false) }, icon('finger'), 'Activer') : null);
+    });
+    return box;
+  }
+
+  function bioSheet(firstRun) {
+    const err = h('p', { class: 'err', role: 'alert' });
+    sheet('Déverrouillage biométrique',
+      h('p', {}, 'Autorisez LeSacA_Urge à utiliser la reconnaissance du visage ou l\'empreinte enregistrée sur ce téléphone pour ouvrir l\'application.'),
+      h('ul', { class: 'hint' },
+        h('li', {}, 'La vérification est faite par le téléphone : l\'application ne reçoit ni ne stocke aucune donnée biométrique.'),
+        h('li', {}, 'Toute personne dont le visage ou l\'empreinte est enregistré sur ce téléphone pourra ouvrir l\'application.'),
+        h('li', {}, 'Votre code reste valable, et sera demandé si la biométrie échoue.')),
+      secretInput('pinBio', 'Confirmez avec votre code'),
+      err,
+      h('button', { class: 'btn primary block', type: 'button', onclick: async (ev) => {
+        ev.target.disabled = true; err.textContent = 'Suivez les instructions du téléphone…';
+        try {
+          await enableBio($('#pinBio').value);
+          closeSheet(); toast('Déverrouillage biométrique activé'); renderView();
+        } catch (e) {
+          err.textContent = e && e.name === 'NotAllowedError' ? 'Autorisation refusée ou annulée.' : (e && e.message) || 'Activation impossible.';
+          ev.target.disabled = false;
+        }
+      } }, icon('finger'), 'Autoriser la biométrie'),
+      firstRun ? h('button', { class: 'btn ghost block', type: 'button', onclick: closeSheet }, 'Plus tard (Réglages > Sécurité)') : null);
+  }
+
   function changePin() {
     const err = h('p', { class: 'err' });
     sheet('Changer le code de déverrouillage',
       secretInput('pinOld', 'Code actuel'), secretInput('pinNew1', 'Nouveau code', 'new-password'), secretInput('pinNew2', 'Confirmer', 'new-password'), err,
       h('button', { class: 'btn primary block', type: 'button', onclick: async (ev) => {
         const v = readVault();
-        try { await K.decryptJSON(await K.vaultKey($('#pinOld').value, v.salt, v.iter), v); }
+        let raw;
+        try { raw = await K.decryptBytes(await K.vaultKey($('#pinOld').value, v.salt, v.iter), v.wp); }
         catch (e) { err.textContent = 'Code actuel incorrect.'; return; }
         const a = $('#pinNew1').value;
         if (a.length < 6) { err.textContent = '6 caractères minimum.'; return; }
         if (a !== $('#pinNew2').value) { err.textContent = 'Les deux saisies diffèrent.'; return; }
         ev.target.disabled = true;
         const salt = K.newSalt();
-        vault = { key: await K.vaultKey(a, salt, K.VAULT_ITER), salt, iter: K.VAULT_ITER };
+        const wp = await K.encryptBytes(await K.vaultKey(a, salt, K.VAULT_ITER), raw); raw.fill(0);
+        Object.assign(vault, { salt, iter: K.VAULT_ITER, wp });
         await saveNow(); closeSheet(); toast('Code modifié');
       } }, 'Modifier'));
   }

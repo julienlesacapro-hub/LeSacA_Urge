@@ -34,12 +34,13 @@ l'hôpital et des contacts extérieurs, partagé et mis à jour par les utilisat
 
 | Où | Protection |
 |---|---|
-| Sur le téléphone | Données chiffrées AES-GCM 256 ; clé dérivée du code de déverrouillage (PBKDF2-SHA256, 600 000 itérations). Verrouillage automatique (inactivité / arrière-plan), délai croissant après 5 erreurs. |
+| Sur le téléphone | Données chiffrées AES-GCM 256 par une clé aléatoire, elle-même chiffrée par le code de déverrouillage (PBKDF2-SHA256, 600 000 itérations) et, si l'utilisateur l'autorise, par la biométrie. Verrouillage automatique (inactivité / arrière-plan), délai croissant après 5 erreurs. |
+| Biométrie (optionnelle) | Activée seulement après autorisation explicite et saisie du code (Réglages > Sécurité). Une clé d'accès (passkey) WebAuthn est créée sur le téléphone ; après reconnaissance du visage ou de l'empreinte par le système, son extension PRF fournit le secret qui ouvre la clé des données. L'application ne reçoit aucune donnée biométrique. Le code reste toujours utilisable. |
 | Synchronisation | Chiffrement de bout en bout avec une clé dérivée du **code d'équipe** (20 caractères, 100 bits). Firebase ne stocke que du chiffré. |
 | Code publié | L'annuaire initial (`js/seed.enc.js`) est chiffré avec le code d'équipe : lisible par personne sans ce code, même si le dépôt devient public. Aucune version en clair n'est commitée. |
 | Page | CSP stricte (aucun script externe ni inline), aucun `innerHTML` avec les données, pas de référent. |
 
-Limites connues : un code de 6 chiffres protège mal contre une attaque hors ligne d'un téléphone volé
+Limites connues : toute personne dont la biométrie est enregistrée sur le téléphone peut ouvrir l'application si la biométrie est activée ; la biométrie exige un navigateur qui gère l'extension PRF (récent sur iPhone et Android) ; un code de 6 chiffres protège mal contre une attaque hors ligne d'un téléphone volé
 (préférer une phrase de passe) ; toute personne qui a le code d'équipe peut modifier ou supprimer des
 fiches (voir « Profils »).
 

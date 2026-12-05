@@ -59,6 +59,18 @@ let n = 0; const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; 
     await assert.rejects(K.decryptJSON(b.key, node));
     assert.match(a.room, /^[0-9a-f]{32}$/);
   });
+  await t('clé des données enveloppée (code puis secret biométrique PRF)', async () => {
+    const raw = K.randomBytes(32);
+    const salt = K.newSalt();
+    const pinKey = await K.vaultKey('123456', salt, 1000);
+    const wp = await K.encryptBytes(pinKey, raw);
+    const prf = K.randomBytes(32);
+    const bio = await K.encryptBytes(await K.prfWrapKey(prf), raw);
+    assert.deepStrictEqual(await K.decryptBytes(await K.vaultKey('123456', salt, 1000), wp), raw);
+    assert.deepStrictEqual(await K.decryptBytes(await K.prfWrapKey(prf), bio), raw);
+    await assert.rejects(K.decryptBytes(await K.prfWrapKey(K.randomBytes(32)), bio));
+    await assert.rejects(K.decryptBytes(await K.vaultKey('654321', salt, 1000), wp));
+  });
   await t('annuaire intégré lisible avec le code d\'équipe (si LSU_CODE fourni)', async () => {
     if (!process.env.LSU_CODE) return;
     global.window = {}; require('../js/seed.enc.js');
