@@ -1,0 +1,8 @@
+{
+  "name": "lesaca-urge",
+  "private": true,
+  "description": "Outils de développement de LeSacA_Urge (l'application elle-même n'a aucune dépendance).",
+  "scripts": {
+    "test": "node tests/core.test.js"
+  }
+}
