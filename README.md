@@ -25,10 +25,13 @@ l'hôpital et des contacts extérieurs, partagé et mis à jour par les utilisat
   Exemple : un service « Court séjour » avec le mot-clé « gériatrie » sort pour la recherche « geriatrie ».
 - **Appel** : chaque établissement a son réglage « Autoriser l'appel depuis le téléphone », son standard
   et un **préfixe SDA** optionnel (préfixe + numéro court = numéro complet composé depuis un portable).
-  Hôpital principal : préfixe 048316 (04 83 16 + numéro court à 4 chiffres), sauf postes commençant par 3 ou 6, non joignables de l'extérieur. Les numéros à 2 chiffres (11, 13, 16) et les fiches « non joignable depuis l'extérieur » restent internes.
+  Hôpital principal : préfixe 048316 (04 83 16 + numéro court à 4 chiffres), uniquement pour les postes commençant par 2 (annuaire fonctionnel du 12/11/2026 ; réglage « Postes exclus » = 1, 3, 4, 5, 6, 7, 8, 9). Les numéros à 2 chiffres (11, 13, 16) et les fiches « non joignable depuis l'extérieur » restent internes.
 - Les fiches marquées **« à vérifier »** sont des lectures incertaines ou des numéros raturés sur les affiches source.
 - **Demandes de mise à jour** : depuis une fiche, envoi d'un message aux éditeurs (liste dans Réglages).
 - Import / export **CSV** (`type;etablissement;section;specialite;service;role;categorie;numeros;index;commentaire`).
+
+- Annuaire intégré (v1.3) : affiches de la structure des urgences + annuaire fonctionnel de l'hôpital (édition du 12/11/2026), soit environ 1 000 fiches réparties par spécialité. Chaque fiche indique sa source (page du PDF) dans la section.
+- Accueil : seuls les numéros « épinglés » (gardes, astreintes) apparaissent sur les cartes ; à défaut, tous les numéros médecin de la spécialité. Case « Épingler sur l'accueil » dans la fiche, colonne `accueil` (oui/vide) dans l'import/export CSV.
 
 ## Sécurité
 

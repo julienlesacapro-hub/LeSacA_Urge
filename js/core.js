@@ -114,7 +114,7 @@
   }
 
   // ---------- CSV ----------
-  const CSV_COLS = ['type', 'etablissement', 'section', 'specialite', 'service', 'role', 'categorie', 'numeros', 'index', 'commentaire'];
+  const CSV_COLS = ['type', 'etablissement', 'section', 'specialite', 'service', 'role', 'categorie', 'numeros', 'index', 'commentaire', 'accueil'];
 
   function parseCSV(text) {
     text = String(text || '').replace(/^﻿/, '');
@@ -158,7 +158,7 @@
       const e = etabs[c.etab] || {};
       lines.push([e.interne ? 'interne' : 'externe', e.nom || '', c.section, c.specialite || '', c.service, c.role, c.categorie || '',
         (c.numeros || []).map(x => x.n + (x.note ? ' (' + x.note + ')' : '')).join(' / '),
-        c.index, c.commentaire].map(csvCell).join(';'));
+        c.index, c.commentaire, c.accueil ? 'oui' : ''].map(csvCell).join(';'));
     });
     return '﻿' + lines.join('\r\n');
   }
