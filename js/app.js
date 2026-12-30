@@ -499,7 +499,9 @@
     const favs = S.prefs.favoris.map(id => S.contacts[id]).filter(Boolean);
     const cards = chosen.map(sp => {
       const list = byCat(contactsOfSpec(sp.name));
-      const docs = list.filter(c => Core.catOf(c) === 'medecin');
+      // Numeros epingles (gardes) s'il y en a, sinon tous les medecins de la specialite
+      const pinned = list.filter(c => c.accueil);
+      const docs = pinned.length ? pinned : list.filter(c => Core.catOf(c) === 'medecin');
       return h('section', { class: 'spec-card' },
         h('button', { type: 'button', class: 'spec-head', onclick: () => openSpec(sp.name) },
           h('span', {}, sp.name), h('span', { class: 'more' }, 'Service', h('span', { class: 'n' }, list.length), '›')),
@@ -518,7 +520,7 @@
 
   function catGroups(list) {
     const g = groupBy(byCat(list), c => Core.catOf(c));
-    return Core.CAT_ORDER.filter(k => g.has(k)).map(k => [h('h4', { class: 'cat-title cat-' + k }, Core.CATS[k]), g.get(k).map(c => contactRow(c))]);
+    return Core.CAT_ORDER.filter(k => g.has(k)).map(k => [h('h4', { class: 'cat-title cat-' + k }, Core.CATS[k]), g.get(k).map(c => contactRow(c, true))]);
   }
 
   function viewSpecialty(name) {
@@ -708,7 +710,7 @@
   function contactForm(c, etabId, spec) {
     if (!canEdit()) return;
     const isNew = !c;
-    c = c ? JSON.parse(JSON.stringify(c)) : { id: Core.uid('c_'), etab: etabId || internalIds()[0] || '', section: '', specialite: spec || '', categorie: '', service: spec || '', role: '', numeros: [], index: '', commentaire: '', aVerifier: false, interneSeul: false, ordre: Date.now() };
+    c = c ? JSON.parse(JSON.stringify(c)) : { id: Core.uid('c_'), etab: etabId || internalIds()[0] || '', section: '', specialite: spec || '', categorie: '', service: spec || '', role: '', numeros: [], index: '', commentaire: '', aVerifier: false, interneSeul: false, accueil: false, ordre: Date.now() };
     const etabs = Object.values(S.etabs).sort((a, b) => (b.interne - a.interne) || a.nom.localeCompare(b.nom));
     if (!etabs.length) { toast('Créez d\'abord un établissement.'); etabForm(null, true); return; }
     const f = {
@@ -723,7 +725,8 @@
       index: h('input', { value: c.index, placeholder: 'gériatrie, EHPAD, court séjour' }),
       com: h('textarea', { rows: 2 }, c.commentaire),
       verif: h('input', { type: 'checkbox', checked: c.aVerifier }),
-      interne: h('input', { type: 'checkbox', checked: c.interneSeul })
+      interne: h('input', { type: 'checkbox', checked: c.interneSeul }),
+      accueil: h('input', { type: 'checkbox', checked: !!c.accueil })
     };
     const err = h('p', { class: 'err' });
     sheet(isNew ? 'Nouveau contact' : 'Modifier le contact',
@@ -738,6 +741,7 @@
       field('Commentaire non indexé', f.com, 'Affiché sur la fiche, ignoré par la recherche.'),
       h('label', { class: 'check' }, f.verif, ' Numéro à vérifier'),
       h('label', { class: 'check' }, f.interne, ' Non joignable depuis un téléphone extérieur'),
+      h('label', { class: 'check' }, f.accueil, ' Épingler sur l\'accueil (numéro de garde / accès rapide)'),
       err,
       h('div', { class: 'row-actions' },
         !isNew ? h('button', { class: 'btn danger', type: 'button', onclick: () => {
@@ -748,7 +752,7 @@
           if (!f.service.value.trim()) { err.textContent = 'Le service est obligatoire.'; return; }
           if (!numeros.length || numeros.some(n => !Core.digits(n.n))) { err.textContent = 'Saisissez au moins un numéro valide (un par ligne).'; return; }
           Object.assign(c, { etab: f.etab.value, section: f.section.value.trim(), specialite: Core.splitSpecs(f.spec.value).join(', '), categorie: f.cat.value, service: f.service.value.trim(), role: f.role.value.trim().toUpperCase(),
-            numeros, index: f.index.value.trim(), commentaire: f.com.value.trim(), aVerifier: f.verif.checked, interneSeul: f.interne.checked });
+            numeros, index: f.index.value.trim(), commentaire: f.com.value.trim(), aVerifier: f.verif.checked, interneSeul: f.interne.checked, accueil: f.accueil.checked });
           delete c.alerte;
           closeSheet(); saveRecord(c); toast('Enregistré' + (S.dbUrl ? ' et partagé' : ''));
         } }, 'Enregistrer')));
@@ -983,7 +987,7 @@
       const numeros = Core.parseNumbers(r.numeros);
       const same = contactsList().find(c => c.etab === e.id && Core.norm(c.service) === Core.norm(r.service) && Core.norm(c.role) === Core.norm(r.role));
       const rec = Object.assign(same ? JSON.parse(JSON.stringify(same)) : { id: Core.uid('c_'), ordre: Date.now() + added, aVerifier: false, interneSeul: false },
-        { etab: e.id, section: r.section, specialite: Core.splitSpecs(r.specialite).join(', '), categorie: Core.CATS[Core.norm(r.categorie)] ? Core.norm(r.categorie) : '', service: r.service, role: r.role.toUpperCase(), numeros, index: r.index, commentaire: r.commentaire });
+        { etab: e.id, section: r.section, specialite: Core.splitSpecs(r.specialite).join(', '), categorie: Core.CATS[Core.norm(r.categorie)] ? Core.norm(r.categorie) : '', service: r.service, role: r.role.toUpperCase(), numeros, index: r.index, commentaire: r.commentaire, accueil: /^(oui|o|x|1|true|vrai)$/i.test(r.accueil || '') });
       saveRecord(rec, true); same ? updated++ : added++;
     }
     render(); toast(added + ' ajouté(s), ' + updated + ' mis à jour', 3500);

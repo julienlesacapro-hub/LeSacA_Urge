@@ -1,7 +1,7 @@
 /* LeSacA_Urge - configuration
    ©2026 LESACA Julien - Tous droits reserves. */
 window.LSU_CONFIG = {
-  version: '1.2.0',
+  version: '1.3.0',
   // Adresse de la base Firebase Realtime Database (pre-remplie sur tous les appareils).
   // Laisser vide pour fonctionner en local uniquement ; modifiable dans Reglages.
   firebaseDatabaseUrl: '',

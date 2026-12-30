@@ -47,6 +47,16 @@ let n = 0; const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; 
     assert.strictEqual(rows[0].type, 'externe');
     assert.strictEqual(rows[0].index, 'gériatrie, personne âgée');
   });
+  await t('CSV : épinglage accueil conservé', () => {
+    const csv = C.toCSV([{ etab: 'e1', service: 'Garde', numeros: [{ n: '2259', note: '' }], accueil: true }], { e1: { nom: 'H', interne: true } });
+    assert.strictEqual(C.parseCSV(csv)[0].accueil, 'oui');
+  });
+  await t('SDA : seuls les postes commençant par 2 (annuaire HIA)', () => {
+    const E = { appelMobile: true, prefixeSDA: '048316', sdaExclus: '1, 3, 4, 5, 6, 7, 8, 9' };
+    assert.deepStrictEqual(C.dialPlan('2483', E), { tel: '0483162483', via: 'sda' });
+    ['3540', '6050', '1580', '4626', '7933', '13'].forEach(n => assert.strictEqual(C.dialPlan(n, E), null, n));
+    assert.strictEqual(C.dialPlan('06 11 13 17 16', E).tel, '0611131716');
+  });
   await t('CSV séparateur virgule', () => assert.strictEqual(C.parseCSV('service,numeros\nOrtho,2180')[0].numeros, '2180'));
 
   await t('chiffrement aller-retour et mauvais code refusé', async () => {
@@ -76,7 +86,11 @@ let n = 0; const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; 
     global.window = {}; require('../js/seed.enc.js');
     const { key } = await K.teamKeys(process.env.LSU_CODE);
     const seed = await K.decryptJSON(key, global.window.LSU_SEED);
-    assert.ok(Object.keys(seed.contacts).length > 100);
+    assert.ok(Object.keys(seed.contacts).length > 900);
+    const cs = Object.values(seed.contacts);
+    assert.ok(cs.some(c => c.numeros.some(x => x.n === '2483') && /Cardiologie/.test(c.specialite)));
+    assert.strictEqual(seed.etabs.e_principal.sdaExclus, '1, 3, 4, 5, 6, 7, 8, 9');
+    cs.forEach(c => assert.match(c.id, /^[a-z]_[a-z0-9-]{1,120}$/));
   });
   console.log(n + ' tests réussis');
 })();
